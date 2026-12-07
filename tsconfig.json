@@ -62,6 +62,9 @@
       "@app-types/*": [
         "./src/shared/types/*"
       ],
+      "@e2e/*": [
+        "./e2e/*"
+      ],
       "@test-helpers/*": [
         "./tests/helpers/*"
       ],
@@ -84,6 +87,7 @@
     "vitest.config.ts",
     "src/**/*",
     "tests/**/*",
+    "e2e/**/*",
     "benchmarks/**/*",
     "dataset/**/*",
     "scripts/**/*",

@@ -12,7 +12,7 @@ export default defineConfig([
   },
   // Extra ignores (migrated from .eslintignore)
   {
-    ignores: ['.husky/**', '.vscode/**', 'dist/**', 'e2e/**', 'temp/**', 'dataset/**/*.js', 'benchmarks/**'],
+    ignores: ['.husky/**', '.vscode/**', 'dist/**', 'e2e/.local/**', 'temp/**', 'dataset/**/*.js', 'benchmarks/**'],
   },
   // Node config
   ...nodeConfigs,
@@ -20,4 +20,12 @@ export default defineConfig([
   ...vitestEslint,
   // Zod rules
   ...zodEslint,
+  // The local e2e harness runs from dev dependencies only
+  {
+    name: 'e2e-harness',
+    files: ['e2e/**'],
+    rules: {
+      'import/no-extraneous-dependencies': ['error', { devDependencies: true }],
+    },
+  },
 ]);

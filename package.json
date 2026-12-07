@@ -30,7 +30,12 @@
     "format": "npx prettier . --write",
     "prepare": "husky",
     "codex-prepare": "sh ./scripts/link-codex-skills.sh",
-    "postinstall": "patch-package"
+    "postinstall": "patch-package",
+    "e2e:login": "tsx e2e/scripts/login.ts",
+    "e2e:logout": "tsx e2e/scripts/logout.ts",
+    "e2e:setup-group": "tsx e2e/scripts/setup-group.ts",
+    "e2e:stage": "playwright test --config e2e/playwright.config.ts --project stage",
+    "e2e:prod": "playwright test --config e2e/playwright.config.ts --project prod"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1009.0",
@@ -92,7 +97,7 @@
     "@eslint/compat": "^2.0.3",
     "@eslint/eslintrc": "^3.3.5",
     "@eslint/js": "^10.0.1",
-    "grammy-testing": "^0.26.0",
+    "@playwright/test": "1.65.2",
     "@stylistic/eslint-plugin": "^5.10.0",
     "@types/cors": "^2.8.19",
     "@types/crypto-js": "^4.2.2",
@@ -131,6 +136,7 @@
     "eslint-plugin-unused-imports": "^4.4.1",
     "eslint-plugin-zod": "^3.5.0",
     "globals": "^17.4.0",
+    "grammy-testing": "^0.26.0",
     "input": "^1.0.1",
     "json5": "^2.2.3",
     "lint-staged": "^16.4.0",
@@ -140,6 +146,7 @@
     "queue": "^7.0.0",
     "smile-track": "^0.17.0",
     "supertest": "^7.2.2",
+    "teleproto": "1.236.0",
     "type-fest": "^5.4.4",
     "typed-emitter": "^2.1.0",
     "typescript": "^5.9.3",
