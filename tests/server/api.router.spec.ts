@@ -15,9 +15,15 @@ const mocks = vi.hoisted(() => ({
   updateChatSettings: vi.fn(),
   getRegions: vi.fn(),
   getAlerts: vi.fn(),
+  getChatMember: vi.fn(),
+  getChat: vi.fn(),
+  getLinkedChats: vi.fn(),
+  updateChatsList: vi.fn(),
 }));
 
 vi.mock('@shared/config', () => ({ environmentConfig: mocks.config }));
+
+vi.mock('@utils/logger.util', () => ({ logger: { warn: vi.fn() } }));
 
 vi.mock('@services/redis.service', () => ({
   redisService: {
@@ -48,17 +54,18 @@ vi.mock('@server/middleware/web-view-auth.middleware', () => ({
 
 vi.mock('@server/helpers.util', () => ({
   getChatAvatar: () => Promise.resolve(''),
-  getLinkedChats: () => Promise.resolve([]),
+  getLinkedChats: mocks.getLinkedChats,
   getUserIdFromAuthorizationHeader: () => '1',
-  updateChatsList: () => Promise.resolve([]),
+  updateChatsList: mocks.updateChatsList,
 }));
 
 const CHAT_ID = '-1001234567890';
 
 const botMock = {
   api: {
-    getChat: () => Promise.resolve({ id: Number(CHAT_ID), type: 'supergroup', title: 'Test chat' }),
+    getChat: mocks.getChat,
     getChatMemberCount: () => Promise.resolve(42),
+    getChatMember: mocks.getChatMember,
   },
 } as unknown as Bot<GrammyContext>;
 
@@ -96,6 +103,72 @@ describe('apiRouter', () => {
     mocks.getRegions.mockResolvedValue([{ regionId: '31', regionName: 'м. Київ', regionType: 'State', regionChildIds: [] }]);
     mocks.getChatSession.mockResolvedValue(buildSession({ airRaidAlertSettings: storedAlarmSettings }));
     mocks.updateChatSettings.mockResolvedValue('OK');
+    mocks.getChatMember.mockResolvedValue({ status: 'administrator' });
+    mocks.getChat.mockResolvedValue({ id: Number(CHAT_ID), type: 'supergroup', title: 'Test chat' });
+    mocks.getLinkedChats.mockResolvedValue([]);
+    mocks.updateChatsList.mockResolvedValue([]);
+  });
+
+  describe('GET /api/chats', () => {
+    it('answers once with an empty list and looks up no chat when nothing is linked', async () => {
+      const response = await request(createApp()).get('/api/chats');
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ chats: [] });
+      expect(mocks.updateChatsList).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('chat access', () => {
+    it.each(['member', 'left'])('refuses GET for a %s with no Redis read', async (status) => {
+      mocks.getChatMember.mockResolvedValue({ status });
+
+      const response = await request(createApp()).get(`/api/chats/${CHAT_ID}`);
+
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ message: 'Forbidden' });
+      expect(mocks.getChatSession).not.toHaveBeenCalled();
+      expect(mocks.getChat).not.toHaveBeenCalled();
+      expect(mocks.getAlerts).not.toHaveBeenCalled();
+    });
+
+    it('refuses GET for a chat Telegram does not know', async () => {
+      mocks.getChatMember.mockRejectedValue(new Error('Bad Request: chat not found'));
+
+      const response = await request(createApp()).get(`/api/chats/${CHAT_ID}`);
+
+      expect(response.status).toBe(403);
+    });
+
+    it('refuses PUT for a member and keeps the stored settings', async () => {
+      mocks.getChatMember.mockResolvedValue({ status: 'member' });
+
+      const response = await request(createApp()).put('/api/settings').send({ id: CHAT_ID, settings: requestedSettings });
+
+      expect(response.status).toBe(403);
+      expect(mocks.getChatSession).not.toHaveBeenCalled();
+      expect(mocks.updateChatSettings).not.toHaveBeenCalled();
+    });
+
+    it.each([42, '@channel', null, '-0100'])('refuses PUT with the chat id %s', async (id) => {
+      const response = await request(createApp()).put('/api/settings').send({ id, settings: requestedSettings });
+
+      expect(response.status).toBe(403);
+      expect(mocks.updateChatSettings).not.toHaveBeenCalled();
+    });
+
+    it.each(['text', null, [1]])('answers 400 for settings %s', async (settings) => {
+      const response = await request(createApp()).put('/api/settings').send({ id: CHAT_ID, settings });
+
+      expect(response.status).toBe(400);
+      expect(mocks.updateChatSettings).not.toHaveBeenCalled();
+    });
+
+    it('checks the caller against the requested chat', async () => {
+      await request(createApp()).get(`/api/chats/${CHAT_ID}`);
+
+      expect(mocks.getChatMember).toHaveBeenCalledWith(CHAT_ID, 1);
+    });
   });
 
   describe('GET /api/chats/:id', () => {
