@@ -49,4 +49,12 @@ describe(collectSecrets.name, () => {
 
     expect(secrets).toEqual(['hash-value', 'some_test_bot', 'session-value', 'Owner']);
   });
+
+  it('hides a bot name written with @ in any letter case', () => {
+    const redact = createRedactor(collectSecrets({ E2E_STAGE_BOT: '@Some_Test_Bot' }, []));
+
+    expect(redact('t.me/some_test_bot/settings and /settings@SOME_TEST_BOT')).toBe(
+      `t.me/${REDACTION_MARKER}/settings and /settings@${REDACTION_MARKER}`,
+    );
+  });
 });

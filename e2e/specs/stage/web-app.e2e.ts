@@ -17,6 +17,12 @@ const AIR_RAID_ENTRY = 'Повітряна Тривога';
 const TOGGLE_TITLE = '🤬 Видаляти';
 
 test.describe('stage web app', () => {
+  test.beforeEach(({ harness }) => {
+    if (!harness.config.chatId) {
+      throw new Error('No stage test group; run npm run e2e:setup-group');
+    }
+  });
+
   test('opens the test group settings and hides air-raid alerts', async ({ page, harness }) => {
     const chatList = page.waitForResponse((response) => /\/api\/chats$/.test(response.url()));
 
@@ -69,10 +75,10 @@ test.describe('stage web app', () => {
       return body.settings.enableDeleteObscene === true;
     };
 
+    const saved = page.waitForResponse((response) => response.url().endsWith('/api/settings') && response.request().method() === 'PUT');
+
     try {
       await page.getByText(SETTINGS_ENTRY).click();
-
-      const saved = page.waitForResponse((response) => response.url().endsWith('/api/settings') && response.request().method() === 'PUT');
 
       await page.locator('app-settings-item', { hasText: TOGGLE_TITLE }).click();
       const savedResponse = await saved;
@@ -80,6 +86,9 @@ test.describe('stage web app', () => {
       expect(savedResponse.status()).toBe(200);
       expect(await readSetting()).toBe(original.enableDeleteObscene !== true);
     } finally {
+      // A late save from the web app must not land after the restore
+      await saved.catch(() => {});
+
       const restore = await page.request.put(`${apiBase}/settings`, {
         headers: { Authorization: initData },
         data: { id: harness.config.chatId, settings: original },

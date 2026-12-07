@@ -1,4 +1,4 @@
-import type { FullConfig, FullResult, Reporter, Suite, TestCase, TestResult } from '@playwright/test/reporter';
+import type { FullConfig, FullResult, Reporter, Suite, TestCase, TestError, TestResult } from '@playwright/test/reporter';
 
 import { readLocalValues } from './config';
 import { printLine } from './print';
@@ -55,6 +55,12 @@ export default class RedactingReporter implements Reporter {
     for (const error of result.errors) {
       printLine(redact(`        ${(error.message ?? error.value ?? 'unknown error').split('\n').slice(0, 12).join('\n        ')}`));
     }
+  }
+
+  onError(error: TestError) {
+    printLine(
+      createRunRedactor()(`  ERROR ${(error.message ?? error.value ?? 'unknown error').split('\n').slice(0, 12).join('\n        ')}`),
+    );
   }
 
   onEnd(result: FullResult) {

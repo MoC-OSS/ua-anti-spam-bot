@@ -9,12 +9,12 @@ on the owner's machine: not in `npm test`, `pre-push` or any pipeline.
 
 `e2e/.local/` is ignored by git and by Docker builds. It holds:
 
-| Path | Content |
-|---|---|
-| `.env` | API id and hash, bot usernames, test chat id, switches |
+| Path                | Content                                                                 |
+| ------------------- | ----------------------------------------------------------------------- |
+| `.env`              | API id and hash, bot usernames, test chat id, switches                  |
 | `session/owner.txt` | the Telegram session (mode `0600`); it gives full access to the account |
-| `owner-ids.json` | the owner's names and id, so the reporter can hide them |
-| `artifacts/` | screenshot and error context of a failed check |
+| `owner-ids.json`    | the owner's names and id, so the reporter can hide them                 |
+| `artifacts/`        | screenshot and error context of a failed check                          |
 
 The reporter prints test status and errors only, with signed web-app data, every value
 from `.env`, the session and the owner's identifiers replaced by `[REDACTED]`. Bot replies
@@ -34,6 +34,7 @@ production bot".
    ```
 
    The session shows up in Telegram's device list as `ua-anti-spam-bot e2e harness`.
+
 4. Create the stage test group once. The command creates a supergroup, makes the stage bot
    an admin, sends `/settings` so the bot links the group to you, and writes its id to
    `.env`. Later runs reuse the group:
@@ -56,14 +57,15 @@ private chat. Writes go only to the test group and that private chat.
 warning.
 
 ```bash
-npm run e2e:prod
+E2E_PROD_CONFIRM=yes npm run e2e:prod
 ```
 
-Production smoke: the web app lists your chats and opens one. It needs
-`E2E_PROD_CONFIRM=yes` and a valid certificate (`E2E_IGNORE_HTTPS_ERRORS` must be empty).
-It sends no Telegram message, and the browser aborts every API request other than GET,
-HEAD and OPTIONS. Opening the web app can still refresh a stored chat title, as it does
-for any admin. Clear `E2E_PROD_CONFIRM` after the run.
+Production smoke: the web app lists your chats and opens one. The opt-in comes only from
+the command line of that run, never from `.env`, and the run needs a valid certificate
+(`E2E_IGNORE_HTTPS_ERRORS` must be empty). The client refuses every Telegram request that
+sends or changes data, and the browser aborts every API request other than GET, HEAD and
+OPTIONS. Opening the web app can still refresh a stored chat title, as it does for any
+admin.
 
 ## Logout
 
@@ -71,8 +73,8 @@ for any admin. Clear `E2E_PROD_CONFIRM` after the run.
 npm run e2e:logout
 ```
 
-It ends the session on Telegram's side and deletes `session/owner.txt`. Check
-Settings -> Devices afterwards.
+It ends the session on Telegram's side, then deletes `session/owner.txt`. When Telegram
+does not confirm, the file stays so you can retry. Check Settings -> Devices afterwards.
 
 ## Dependencies
 

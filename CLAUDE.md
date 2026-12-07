@@ -48,7 +48,8 @@ Telegram account (`npm run e2e:stage`, `npm run e2e:prod`). `e2e/README.md` desc
 setup and runs. The owner runs `npm run e2e:login` in their own terminal, never through
 an agent. `e2e/.local/` holds the session and other personal data: never print, copy or
 commit anything from it, and name the bots only as "the stage bot" and "the production
-bot" in tracked files. A production run needs the owner's yes for that run.
+bot" in tracked files. A production run needs the owner's yes for that run, given as
+`E2E_PROD_CONFIRM=yes npm run e2e:prod`.
 
 ## Configuration and feature switches
 

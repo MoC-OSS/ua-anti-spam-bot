@@ -76,7 +76,7 @@ One config with projects `stage` and `prod`; Vitest stays on `tests/**`. A fixtu
 ### D7. Environment guards
 
 - **Stage:** the run sends messages only to the test group and the private chat with the stage bot, and changes settings only of the test group. The toggle check saves the original value and restores it in `finally`. The air-raid checks read `features.airRaidAlert` from the API first and skip with a note when it is true.
-- **Production:** needs `E2E_PROD_CONFIRM=yes`. The client wrapper refuses every send on production. A Playwright route on `**/api/**` lets GET, HEAD and OPTIONS through, aborts any other method, and the run fails on any aborted request. Opening the web app can still refresh a stored chat title, as for any admin; the README states this.
+- **Production:** needs `E2E_PROD_CONFIRM=yes` on the command line of that run; the file value is ignored, so a stored yes cannot start a later run. On production the client is a proxy that refuses every request that sends or changes data, whichever helper calls it. A page fixture routes `**/api/**` for every production test: it lets GET, HEAD and OPTIONS through, aborts any other method, and the run fails on any aborted request. Opening the web app can still refresh a stored chat title, as for any admin; the README states this.
 - **Test group:** a supergroup created once by `e2e:setup-group`; its id is stored in Bot API form (`-100<id>`). The script makes the stage bot an admin and sends `/settings` there, then exits with no change when a group id is already set.
 
 ## Risks / Trade-offs

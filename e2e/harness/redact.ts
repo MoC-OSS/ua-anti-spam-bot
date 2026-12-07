@@ -16,14 +16,15 @@ const escapeRegExp = (value: string) => value.replaceAll(/[$()*+.?[\\\]^{|}]/g, 
 /**
  * Builds a function that removes signed web-app data and the given literal secrets
  * (API hash, session string, phone, bot usernames) from text before it is printed.
- * @param secrets - Literal values to hide; values shorter than 4 characters are ignored.
+ * @param secrets - Literal values to hide, matched in any letter case.
+ * @param minLength - Shorter values are ignored, so common short words stay readable.
  * @returns A function that returns the text with every match replaced by the marker.
  */
-export const createRedactor = (secrets: readonly (string | undefined)[]) => {
+export const createRedactor = (secrets: readonly (string | undefined)[], minLength = MIN_SECRET_LENGTH) => {
   const literals = secrets
-    .filter((secret): secret is string => !!secret && secret.length >= MIN_SECRET_LENGTH)
+    .filter((secret): secret is string => !!secret && secret.length >= minLength)
     .toSorted((first, second) => second.length - first.length)
-    .map((secret) => new RegExp(escapeRegExp(secret), 'g'));
+    .map((secret) => new RegExp(escapeRegExp(secret), 'gi'));
 
   return (text: string): string => {
     let result = text;
@@ -54,6 +55,6 @@ export const collectSecrets = (values: Record<string, string | undefined>, extra
       .filter(
         ([key]) => !key.endsWith('_CHAT_ID') && !key.endsWith('_APP') && key !== 'E2E_PROD_CONFIRM' && key !== 'E2E_IGNORE_HTTPS_ERRORS',
       )
-      .map(([, value]) => value),
+      .map(([key, value]) => (key.endsWith('_BOT') ? value?.trim().replace(/^@/, '') : value)),
     ...extras,
   ].filter((value): value is string => !!value);

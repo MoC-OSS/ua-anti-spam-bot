@@ -39,7 +39,7 @@ const required = (values: Record<string, string | undefined>, key: string): stri
 
 /**
  * Builds the run config from the values of e2e/.local/.env.
- * Production needs E2E_PROD_CONFIRM=yes and a checked certificate, so signed data never goes out without both.
+ * Production needs E2E_PROD_CONFIRM=yes for this run and a checked certificate, so signed data never goes out without both.
  * @param environment - The environment to run against.
  * @param values - The parsed values of e2e/.local/.env.
  * @returns The run config.
@@ -49,7 +49,7 @@ export const parseHarnessConfig = (environment: HarnessEnvironment, values: Reco
 
   if (environment === 'prod') {
     if (values.E2E_PROD_CONFIRM?.trim() !== 'yes') {
-      throw new HarnessConfigError('Production run needs E2E_PROD_CONFIRM=yes in e2e/.local/.env');
+      throw new HarnessConfigError('Production run needs the opt-in for this run: E2E_PROD_CONFIRM=yes npm run e2e:prod');
     }
 
     if (shouldIgnoreHttpsErrors) {
@@ -83,7 +83,28 @@ export const readLocalValues = (): Record<string, string | undefined> => {
   }
 };
 
-export const loadHarnessConfig = (environment: HarnessEnvironment): HarnessConfig => parseHarnessConfig(environment, readLocalValues());
+/**
+ * Loads the run config. The production opt-in comes from the process environment of this run only, never from the file.
+ * @param environment - The environment to run against.
+ * @returns The run config.
+ */
+export const loadHarnessConfig = (environment: HarnessEnvironment): HarnessConfig =>
+  parseHarnessConfig(environment, { ...readLocalValues(), E2E_PROD_CONFIRM: process.env.E2E_PROD_CONFIRM });
+
+/**
+ * Reads only the API id and hash, for login and logout.
+ * @returns The API credentials.
+ */
+export const loadApiCredentials = () => {
+  const values = readLocalValues();
+  const apiId = Number(required(values, 'E2E_API_ID'));
+
+  if (!Number.isInteger(apiId) || apiId <= 0) {
+    throw new HarnessConfigError('E2E_API_ID must be a positive integer');
+  }
+
+  return { apiId, apiHash: required(values, 'E2E_API_HASH') };
+};
 
 export const parseEnvironmentArgument = (value: string | undefined): HarnessEnvironment => {
   if (value === undefined || value === 'stage') {
