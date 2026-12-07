@@ -145,64 +145,90 @@ export async function getAllUserRecords(): Promise<Session[]> {
     .filter(Boolean) as Session[];
 }
 
-/**
- * Retrieves all chat session records from Redis as parsed ChatSession objects.
- * @returns A promise resolving to an array of ChatSession objects for all chat sessions
- */
-export async function getAllChatRecords(): Promise<ChatSession[]> {
-  const keys = await client.keys('*');
+const CHAT_SCAN_COUNT = 1000;
 
-  if (keys.length === 0) {
-    return [];
-  }
+const CHAT_MGET_LIMIT = 1000;
 
-  const filteredKeys = keys.filter((key) => redisSelectors.chatSessions.test(key));
-  const values = await client.mGet(filteredKeys);
-
-  return values
-    .map((value, index) => {
-      try {
-        return {
-          // eslint-disable-next-line security/detect-object-injection
-          id: filteredKeys[index],
-          payload: JSON.parse(value || '{}') as ChatSession['payload'],
-        } as unknown as ChatSession;
-      } catch {
-        return null;
-      }
-    })
-    .filter(Boolean) as ChatSession[];
+export interface ChatRecordsBatch {
+  records: ChatSession[];
+  scannedKeys: number;
 }
 
 /**
- * Retrieves all records from Redis, including both user and chat sessions.
- * @returns A promise resolving to an array of all Session and ChatSession records
+ * Parses raw chat session values, skipping missing values and values that are not JSON objects.
+ * @param keys - The chat session keys
+ * @param values - The raw values in the same order as the keys
+ * @returns The parsed chat sessions
  */
-export async function getAllRecords(): Promise<(ChatSession | Session)[]> {
-  try {
-    const keys = await client.keys('*');
-    const sourceRecords = await Promise.all(keys.map((key) => client.get(key)));
+function parseChatRecords(keys: string[], values: (string | null)[]): ChatSession[] {
+  const records: ChatSession[] = [];
 
-    return sourceRecords
-      .map((record, index) => {
-        if (!record) {
-          return null;
-        }
+  values.forEach((value, index) => {
+    if (!value) {
+      return;
+    }
 
-        try {
-          return {
-            // eslint-disable-next-line security/detect-object-injection
-            id: keys[index],
-            payload: JSON.parse(record || '{}') as Session['payload'] & ChatSession['payload'],
-          } as unknown as Session & ChatSession;
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean) as (Session & ChatSession)[];
-  } catch (error) {
-    logger.error(error);
+    try {
+      const payload = JSON.parse(value) as unknown;
 
-    return [];
+      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+        records.push({ id: keys.at(index), payload } as unknown as ChatSession);
+      }
+    } catch {
+      // A malformed value is not a chat session
+    }
+  });
+
+  return records;
+}
+
+/**
+ * Yields chat session records batch by batch with SCAN and MGET, so Redis and the event loop stay free between batches.
+ * @param count - SCAN COUNT hint per batch
+ * @yields {ChatRecordsBatch} The chat sessions of one SCAN reply, and the number of keys it scanned
+ */
+export async function* iterateChatRecords(count = CHAT_SCAN_COUNT): AsyncGenerator<ChatRecordsBatch> {
+  for await (const keys of client.scanIterator({ COUNT: count })) {
+    const chatKeys = keys.filter((key) => redisSelectors.chatSessions.test(key));
+
+    // COUNT is only a hint, so a large SCAN reply is split before MGET
+    const chunks: string[][] = [];
+
+    for (let start = 0; start < chatKeys.length; start += CHAT_MGET_LIMIT) {
+      chunks.push(chatKeys.slice(start, start + CHAT_MGET_LIMIT));
+    }
+
+    const values = await Promise.all(chunks.map((chunk) => client.mGet(chunk)));
+    const records = chunks.flatMap((chunk, index) => parseChatRecords(chunk, values.at(index) ?? []));
+
+    yield { records, scannedKeys: keys.length };
   }
+}
+
+let chatRecordsInFlight: Promise<ChatSession[]> | null = null;
+
+/**
+ * Collects every chat session, one per chat id.
+ * @returns The chat sessions
+ */
+async function collectChatRecords(): Promise<ChatSession[]> {
+  const records = new Map<string, ChatSession>();
+
+  for await (const batch of iterateChatRecords()) {
+    batch.records.forEach((record) => records.set(record.id, record));
+  }
+
+  return [...records.values()];
+}
+
+/**
+ * Retrieves all chat session records; concurrent callers share the scan that is already running.
+ * @returns A promise resolving to an array of ChatSession objects for all chat sessions
+ */
+export function getAllChatRecords(): Promise<ChatSession[]> {
+  chatRecordsInFlight ??= collectChatRecords().finally(() => {
+    chatRecordsInFlight = null;
+  });
+
+  return chatRecordsInFlight;
 }
