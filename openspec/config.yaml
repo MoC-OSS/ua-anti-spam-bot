@@ -1,20 +1,21 @@
 schema: spec-driven
 
-# Project context (optional)
-# This is shown to AI when creating artifacts.
-# Add your tech stack, conventions, style guides, domain knowledge, etc.
-# Example:
-#   context: |
-#     Tech stack: TypeScript, React, Node.js
-#     We use conventional commits
-#     Domain: e-commerce platform
+context: |
+  The bot repository owns the REST API contract with the web app (MoC-OSS/ua-anti-spam-bot-fe,
+  an Angular Telegram WebApp). A change that needs web-app work is planned here, in one change.
+  Merging into develop deploys stage automatically; merging into master deploys production.
+  The user releases develop to master personally after testing stage.
+  Integrations that can be switched off (DISABLE_ALARM_API, DISABLE_GOOGLE_API, DISABLE_LOGS_CHAT)
+  stay switched off in an environment until the user opts in.
+  Write all artifacts in English.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always include a "Non-goals" section
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+rules:
+  proposal:
+    - State the impact on stage and production, and whether the web app must change.
+  design:
+    - When the API response changes, show the response shape before and after, and explain how the web app that is deployed now keeps working.
+  specs:
+    - Each requirement that depends on a DISABLE_* switch has a scenario for the switched-off state.
+  tasks:
+    - Group web-app tasks under their own heading that names ua-anti-spam-bot-fe.
+    - End with a verification task that runs npm run lint here and the web-app checks when the web app changes.
