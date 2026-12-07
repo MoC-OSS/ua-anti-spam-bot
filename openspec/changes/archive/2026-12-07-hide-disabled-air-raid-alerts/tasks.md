@@ -12,16 +12,16 @@
 
 ## 3. Web app (`ua-anti-spam-bot-fe`, branch `feature/UABOT-113-update-air-raid-region-selection`)
 
-- [ ] 3.1 Repair the Karma setup (`app.component.spec.ts`, missing test providers in existing specs); verify `npx ng test --watch=false --browsers=ChromeHeadless` runs with zero failures
-- [ ] 3.2 Add `features?: ChatFeatures` to `ChatDetails` and `isAirRaidAlertAvailable(details)`; verify with a spec covering `true`, `false` and missing `features`
-- [ ] 3.3 Render the "Повітряна Тривога" item in the chat settings list only when the feature is available; verify with a `ChatSettingsComponent` spec for on, off and missing
-- [ ] 3.4 Add the `airRaidAlertGuard` `CanActivateFn` to the `raid-alert-settings` route; verify with a guard spec for loaded details (on/off), details of another chat, and nothing loaded yet
-- [ ] 3.5 Check in a local run with a mocked API (Playwright) that the entry is hidden and `/chat/<id>/raid-alert-settings` redirects to `/chat/<id>` while off, and that the page opens while on
+- [x] 3.1 Repair the Karma setup (`app.component.spec.ts`, missing test providers in existing specs); verify `npx ng test --watch=false --browsers=ChromeHeadless` runs with zero failures
+- [x] 3.2 Add `features?: ChatFeatures` to `ChatDetails` and `isAirRaidAlertAvailable(details)`; verify with a spec covering `true`, `false` and missing `features`
+- [x] 3.3 Render the "Повітряна Тривога" item in the chat settings list only when the feature is available; verify with a `ChatSettingsComponent` spec for on, off and missing
+- [x] 3.4 Add the `airRaidAlertGuard` `CanActivateFn` to the `raid-alert-settings` route; verify with a guard spec for loaded details (on/off), details of another chat, and nothing loaded yet
+- [x] 3.5 Check in a local run with a mocked API (Playwright) that the entry is hidden and `/chat/<id>/raid-alert-settings` redirects to `/chat/<id>` while off, and that the page opens while on
 
 ## 4. Verification
 
-- [ ] 4.1 Bot: `npm run lint` (ESLint, `tsc`, Vitest) passes
-- [ ] 4.2 Web app: `npm run lint`, `npx ng test --watch=false --browsers=ChromeHeadless` and `npm run build` pass
+- [x] 4.1 Bot: `npm run lint` (ESLint, `tsc`, Vitest) passes
+- [x] 4.2 Web app: `npm run lint`, `npx ng test --watch=false --browsers=ChromeHeadless` and `npm run build` pass
 
 ## Workflow follow-up
 
