@@ -144,7 +144,8 @@ export const getBot = async (bot: Bot<GrammyContext>) => {
 
   const startTime = new Date();
 
-  if (!environmentConfig.UNIT_TESTING) {
+  // init scans every chat session in Redis; prod holds millions of keys, so it runs only when alarms are on
+  if (!environmentConfig.UNIT_TESTING && !environmentConfig.DISABLE_ALARM_API) {
     await alarmChatService.init(bot.api);
     await alarmService.enable('startup');
   }
