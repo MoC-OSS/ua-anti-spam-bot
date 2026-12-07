@@ -1,11 +1,12 @@
 import type * as RedisClientModule from '@db/redis.client';
 
-const { mockGet, mockSet, mockDel, mockKeys, mockMGet } = vi.hoisted(() => ({
+const { mockGet, mockSet, mockDel, mockKeys, mockMGet, mockScanIterator } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockSet: vi.fn(),
   mockDel: vi.fn(),
   mockKeys: vi.fn(),
   mockMGet: vi.fn(),
+  mockScanIterator: vi.fn(),
 }));
 
 vi.mock('redis', () => ({
@@ -15,6 +16,7 @@ vi.mock('redis', () => ({
     del: mockDel,
     keys: mockKeys,
     mGet: mockMGet,
+    scanIterator: mockScanIterator,
     connect: vi.fn(),
     on: vi.fn(),
   })),
@@ -25,6 +27,22 @@ vi.mock('@shared/config', () => ({
     REDIS_URL: 'redis://localhost:6379',
   },
 }));
+
+const scanReplies = (...replies: string[][]) => {
+  mockScanIterator.mockImplementationOnce(async function* scan() {
+    yield* replies;
+  });
+};
+
+const collect = async (redisClient: typeof RedisClientModule) => {
+  const batches: RedisClientModule.ChatRecordsBatch[] = [];
+
+  for await (const batch of redisClient.iterateChatRecords()) {
+    batches.push(batch);
+  }
+
+  return batches;
+};
 
 describe('redis.client', () => {
   let redisClient: typeof RedisClientModule;
@@ -226,65 +244,119 @@ describe('redis.client', () => {
     });
   });
 
-  describe('getAllChatRecords', () => {
+  describe('iterateChatRecords', () => {
     describe('positive cases', () => {
-      it('should return parsed chat sessions', async () => {
-        mockKeys.mockResolvedValueOnce(['-100', '200']);
-        mockMGet.mockResolvedValueOnce([JSON.stringify({ chatSettings: {} }), JSON.stringify({ chatSettings: {} })]);
+      it('should scan with COUNT and read only chat keys per batch', async () => {
+        scanReplies(['-100', '1:2', 'training:bots'], ['200']);
 
-        const result = await redisClient.getAllChatRecords();
+        mockMGet
+          .mockResolvedValueOnce([JSON.stringify({ chatType: 'supergroup' })])
+          .mockResolvedValueOnce([JSON.stringify({ chatType: 'private' })]);
 
-        expect(result.length).toBeGreaterThan(0);
+        const batches = await collect(redisClient);
+
+        expect(mockScanIterator).toHaveBeenCalledWith({ COUNT: 1000 });
+        expect(mockMGet).toHaveBeenNthCalledWith(1, ['-100']);
+        expect(mockMGet).toHaveBeenNthCalledWith(2, ['200']);
+        expect(mockKeys).not.toHaveBeenCalled();
+        expect(batches.map((batch) => batch.scannedKeys)).toEqual([3, 1]);
+        expect(batches.flatMap((batch) => batch.records.map((record) => record.id))).toEqual(['-100', '200']);
       });
 
-      it('should return empty array when no keys found', async () => {
-        mockKeys.mockResolvedValueOnce([]);
+      it('should skip MGET for a batch without chat keys', async () => {
+        scanReplies([], ['1:2', 'training:bots']);
 
-        const result = await redisClient.getAllChatRecords();
+        const batches = await collect(redisClient);
 
-        expect(result).toEqual([]);
-      });
-    });
-  });
+        expect(mockMGet).not.toHaveBeenCalled();
 
-  describe('getAllRecords', () => {
-    describe('positive cases', () => {
-      it('should return all records from Redis', async () => {
-        mockKeys.mockResolvedValueOnce(['-100']);
-        mockGet.mockResolvedValueOnce(JSON.stringify({ chatSettings: {} }));
-
-        const result = await redisClient.getAllRecords();
-
-        expect(result).toHaveLength(1);
-        expect(result[0]).toHaveProperty('id', '-100');
+        expect(batches).toEqual([
+          { records: [], scannedKeys: 0 },
+          { records: [], scannedKeys: 2 },
+        ]);
       });
 
-      it('should return empty array when no keys', async () => {
-        mockKeys.mockResolvedValueOnce([]);
+      it('should split a large SCAN reply into MGET chunks of 1000', async () => {
+        const keys = Array.from({ length: 1500 }, (_, index) => `-${index + 1}`);
 
-        const result = await redisClient.getAllRecords();
+        scanReplies(keys);
+        mockMGet.mockImplementation((chunk: string[]) => Promise.resolve(chunk.map(() => '{}')));
 
-        expect(result).toEqual([]);
-      });
+        const batches = await collect(redisClient);
 
-      it('should filter null records', async () => {
-        mockKeys.mockResolvedValueOnce(['-100', '-200']);
-        mockGet.mockResolvedValueOnce(JSON.stringify({ chatSettings: {} }));
-        mockGet.mockResolvedValueOnce(null);
-
-        const result = await redisClient.getAllRecords();
-
-        expect(result).toHaveLength(1);
+        expect(mockMGet.mock.calls.map(([chunk]) => (chunk as string[]).length)).toEqual([1000, 500]);
+        expect(batches[0].records).toHaveLength(1500);
       });
     });
 
     describe('negative cases', () => {
-      it('should return empty array on error', async () => {
-        mockKeys.mockRejectedValueOnce(new Error('Redis error'));
+      it('should skip missing, malformed and non-object values', async () => {
+        scanReplies(['-1', '-2', '-3', '-4', '-5']);
+        mockMGet.mockResolvedValueOnce([null, 'not json', 'null', '[1]', '{"chatType":"group"}']);
 
-        const result = await redisClient.getAllRecords();
+        const batches = await collect(redisClient);
+
+        expect(batches[0].records).toEqual([{ id: '-5', payload: { chatType: 'group' } }]);
+      });
+    });
+  });
+
+  describe('getAllChatRecords', () => {
+    describe('positive cases', () => {
+      it('should return each chat once', async () => {
+        mockScanIterator.mockImplementationOnce(async function* scan() {
+          yield ['-100', '200'];
+          yield ['-100'];
+        });
+
+        mockMGet
+          .mockResolvedValueOnce([JSON.stringify({ chatSettings: {} }), JSON.stringify({ chatSettings: {} })])
+          .mockResolvedValueOnce([JSON.stringify({ chatSettings: {} })]);
+
+        const result = await redisClient.getAllChatRecords();
+
+        expect(result.map((record) => record.id)).toEqual(['-100', '200']);
+      });
+
+      it('should share one scan between concurrent callers', async () => {
+        mockScanIterator.mockImplementationOnce(async function* scan() {
+          yield ['-100'];
+        });
+
+        mockMGet.mockResolvedValueOnce([JSON.stringify({ chatSettings: {} })]);
+
+        const [first, second] = await Promise.all([redisClient.getAllChatRecords(), redisClient.getAllChatRecords()]);
+
+        expect(mockScanIterator).toHaveBeenCalledTimes(1);
+        expect(second).toEqual(first);
+        expect(second).not.toBe(first);
+      });
+
+      it('should return empty array when no keys found', async () => {
+        mockScanIterator.mockImplementationOnce(async function* scan() {
+          yield [];
+        });
+
+        const result = await redisClient.getAllChatRecords();
 
         expect(result).toEqual([]);
+      });
+    });
+
+    describe('negative cases', () => {
+      it('should start a new scan after a failed one', async () => {
+        mockScanIterator.mockImplementationOnce(async function* scan() {
+          yield* [];
+          throw new Error('Redis error');
+        });
+
+        await expect(redisClient.getAllChatRecords()).rejects.toThrow('Redis error');
+
+        mockScanIterator.mockImplementationOnce(async function* scan() {
+          yield [];
+        });
+
+        await expect(redisClient.getAllChatRecords()).resolves.toEqual([]);
       });
     });
   });
