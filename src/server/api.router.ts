@@ -19,6 +19,7 @@ import type { ChatData, ChatSettings, Session } from '@app-types/session';
 
 import { headersMiddleware } from './middleware/headers.middleware';
 import { validateMiddleware } from './middleware/web-view-auth.middleware';
+import { getDefaultChatSettings, withLockedAlarmSettings } from './chat-settings.util';
 import { getChatAvatar, getLinkedChats, getUserIdFromAuthorizationHeader, updateChatsList } from './helpers.util';
 
 export const apiRouter = (bot: Bot<GrammyContext>) => {
@@ -49,37 +50,11 @@ export const apiRouter = (bot: Bot<GrammyContext>) => {
       response.setHeader('Cache-Control', 'no-store');
       const { id } = request.params;
 
-      const defaultSettings: Required<ChatSettings> = {
-        disableChatWhileAirRaidAlert: false,
-        disableStrategicInfo: false,
-        disableDeleteMessage: false,
-        disableSwindlerMessage: false,
-        disableDeleteServiceMessage: false,
-        disableNsfwFilter: false,
-        disableDeleteAntisemitism: false,
-        enableDeleteCards: false,
-        enableDeleteUrls: false,
-        enableDeleteCounteroffensive: false,
-        enableDeleteLocations: false,
-        enableDeleteMentions: false,
-        enableDeleteForwards: false,
-        enableDeleteRussian: false,
-        enableWarnRussian: false,
-        enableDeleteObscene: false,
-        enableDeleteDenylist: false,
-        enableWarnObscene: false,
-        denylist: [],
-        enableAdminCheck: false,
-        enableDeleteChannelMessages: false,
-        airRaidAlertSettings: {
-          regionIds: [],
-          notificationMessage: false,
-        },
-      };
+      const isAlarmEnabled = !environmentConfig.DISABLE_ALARM_API;
 
       const [alerts, regions, chatInfo, chatMembers, chatSession] = await Promise.all([
         alarmService.getAlerts(),
-        environmentConfig.DISABLE_ALARM_API ? Promise.resolve([]) : stfalconAlarmApiService.getRegions().catch(() => []),
+        isAlarmEnabled ? stfalconAlarmApiService.getRegions().catch(() => []) : Promise.resolve([]),
         bot.api.getChat(id as string),
         bot.api.getChatMemberCount(id as string),
         redisService.getChatSession(id as string),
@@ -98,7 +73,8 @@ export const apiRouter = (bot: Bot<GrammyContext>) => {
           users: chatMembers,
           airAlarm: isAirAlarmNow,
         },
-        settings: { ...defaultSettings, ...chatSession?.chatSettings },
+        settings: { ...getDefaultChatSettings(), ...chatSession?.chatSettings },
+        features: { airRaidAlert: isAlarmEnabled },
         regions,
         alerts,
       };
@@ -111,8 +87,10 @@ export const apiRouter = (bot: Bot<GrammyContext>) => {
     '/settings',
     asyncHandler(async (request: Request, response: Response) => {
       const { id, settings } = request.body as { id: string; settings: ChatSettings };
+      const chatSession = await redisService.getChatSession(id);
+      const settingsToSave = withLockedAlarmSettings(settings, chatSession?.chatSettings, !environmentConfig.DISABLE_ALARM_API);
 
-      await redisService.updateChatSettings(id, settings);
+      await redisService.updateChatSettings(id, settingsToSave);
       response.status(200).json({ message: `Data with ID ${id} has been updated successfully.` });
     }),
   );
