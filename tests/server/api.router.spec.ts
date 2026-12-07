@@ -164,6 +164,13 @@ describe('apiRouter', () => {
       expect(mocks.updateChatSettings).not.toHaveBeenCalled();
     });
 
+    it('checks and saves the same chat on PUT', async () => {
+      await request(createApp()).put('/api/settings').send({ id: CHAT_ID, settings: requestedSettings });
+
+      expect(mocks.getChatMember).toHaveBeenCalledWith(CHAT_ID, 1);
+      expect(mocks.updateChatSettings).toHaveBeenCalledWith(CHAT_ID, expect.any(Object));
+    });
+
     it('checks the caller against the requested chat', async () => {
       await request(createApp()).get(`/api/chats/${CHAT_ID}`);
 

@@ -82,6 +82,21 @@ describe(verifyTelegramWebAppData.name, () => {
     expect(verifyTelegramWebAppData(sign(fieldsAt(NOW_SECONDS, { signature: 'third-party-signature' })), NOW_MS)).toBe(true);
   });
 
+  it('accepts data exactly 24 hours old and exactly 5 minutes ahead', () => {
+    expect(verifyTelegramWebAppData(sign(fieldsAt(NOW_SECONDS - 24 * HOUR)), NOW_MS)).toBe(true);
+    expect(verifyTelegramWebAppData(sign(fieldsAt(NOW_SECONDS + 5 * 60)), NOW_MS)).toBe(true);
+  });
+
+  it.each(['user', 'auth_date'])('refuses a second %s added in front of signed data', (key) => {
+    const forged = key === 'user' ? JSON.stringify({ id: 7 }) : String(NOW_SECONDS);
+
+    expect(verifyTelegramWebAppData(`${key}=${encodeURIComponent(forged)}&${sign(fieldsAt(NOW_SECONDS))}`, NOW_MS)).toBe(false);
+  });
+
+  it.each([0, -1, '42', 1.5])('refuses a user id of %s', (id) => {
+    expect(verifyTelegramWebAppData(sign({ ...fieldsAt(NOW_SECONDS), user: JSON.stringify({ id }) }), NOW_MS)).toBe(false);
+  });
+
   it.each([undefined, '', 'hash=abc', 'auth_date=1'])('refuses %s', (value) => {
     expect(verifyTelegramWebAppData(value, NOW_MS)).toBe(false);
   });
