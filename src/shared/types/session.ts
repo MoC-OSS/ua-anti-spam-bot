@@ -141,9 +141,16 @@ export interface ChatDetails {
   airAlarm: boolean;
 }
 
+/** Server-side feature switches the web app reads to decide what to show. */
+export interface ChatFeatures {
+  /** True only when `DISABLE_ALARM_API` is false. */
+  airRaidAlert: boolean;
+}
+
 export interface ChatData {
   chat: ChatDetails;
   settings: ChatSettings;
+  features: ChatFeatures;
   /** Hierarchical list of all Ukrainian regions (states, districts, communities). */
   regions: StfalconRegion[];
   /** Current alert status per region (only regions with recent activity). */
