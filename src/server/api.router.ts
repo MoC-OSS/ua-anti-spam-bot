@@ -19,6 +19,7 @@ import type { ChatData, ChatSettings, Session } from '@app-types/session';
 
 import { headersMiddleware } from './middleware/headers.middleware';
 import { validateMiddleware } from './middleware/web-view-auth.middleware';
+import { isChatAdministrator, isNumericChatId } from './chat-access.util';
 import { getDefaultChatSettings, withLockedAlarmSettings } from './chat-settings.util';
 import { getChatAvatar, getLinkedChats, getUserIdFromAuthorizationHeader, updateChatsList } from './helpers.util';
 
@@ -36,6 +37,8 @@ export const apiRouter = (bot: Bot<GrammyContext>) => {
 
       if (linkedChats.length === 0) {
         response.status(200).json({ chats: [] });
+
+        return;
       }
 
       const chats = await updateChatsList(linkedChats, bot, userId);
@@ -49,6 +52,13 @@ export const apiRouter = (bot: Bot<GrammyContext>) => {
     asyncHandler(async (request: Request, response: Response) => {
       response.setHeader('Cache-Control', 'no-store');
       const { id } = request.params;
+      const userId = getUserIdFromAuthorizationHeader(request.headers.authorization);
+
+      if (!(await isChatAdministrator(bot, id, userId))) {
+        response.status(403).json({ message: 'Forbidden' });
+
+        return;
+      }
 
       const isAlarmEnabled = !environmentConfig.DISABLE_ALARM_API;
 
@@ -86,9 +96,28 @@ export const apiRouter = (bot: Bot<GrammyContext>) => {
   botRoute.put(
     '/settings',
     asyncHandler(async (request: Request, response: Response) => {
-      const { id, settings } = request.body as { id: string; settings: ChatSettings };
+      const { id, settings } = (request.body ?? {}) as { id: unknown; settings: unknown };
+      const userId = getUserIdFromAuthorizationHeader(request.headers.authorization);
+
+      if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) {
+        response.status(400).json({ message: 'Bad Request' });
+
+        return;
+      }
+
+      if (!isNumericChatId(id) || !(await isChatAdministrator(bot, id, userId))) {
+        response.status(403).json({ message: 'Forbidden' });
+
+        return;
+      }
+
       const chatSession = await redisService.getChatSession(id);
-      const settingsToSave = withLockedAlarmSettings(settings, chatSession?.chatSettings, !environmentConfig.DISABLE_ALARM_API);
+
+      const settingsToSave = withLockedAlarmSettings(
+        settings as ChatSettings,
+        chatSession?.chatSettings,
+        !environmentConfig.DISABLE_ALARM_API,
+      );
 
       await redisService.updateChatSettings(id, settingsToSave);
       response.status(200).json({ message: `Data with ID ${id} has been updated successfully.` });
