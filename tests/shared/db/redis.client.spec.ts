@@ -328,7 +328,8 @@ describe('redis.client', () => {
         const [first, second] = await Promise.all([redisClient.getAllChatRecords(), redisClient.getAllChatRecords()]);
 
         expect(mockScanIterator).toHaveBeenCalledTimes(1);
-        expect(second).toBe(first);
+        expect(second).toEqual(first);
+        expect(second).not.toBe(first);
       });
 
       it('should return empty array when no keys found', async () => {

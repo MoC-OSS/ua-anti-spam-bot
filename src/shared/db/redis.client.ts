@@ -230,5 +230,6 @@ export function getAllChatRecords(): Promise<ChatSession[]> {
     chatRecordsInFlight = null;
   });
 
-  return chatRecordsInFlight;
+  // Each caller gets its own array, so one caller's changes do not reach another
+  return chatRecordsInFlight.then((records) => [...records]);
 }
