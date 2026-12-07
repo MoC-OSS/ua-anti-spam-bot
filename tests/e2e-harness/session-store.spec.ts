@@ -2,8 +2,8 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { HarnessConfigError } from '../../e2e/harness/config';
-import { readSessionString, writeSessionString } from '../../e2e/harness/session-store';
+import { HarnessConfigError } from '@e2e/harness/config';
+import { readSessionString, writeSessionString } from '@e2e/harness/session-store';
 
 describe('session-store', () => {
   let directory = '';

@@ -41,6 +41,15 @@ npm run lint       # ESLint + tsc --noEmit + vitest
 - Bot behavior is tested with `grammy-testing` (an npm package); see existing specs under
   `tests/bot/` before you write a new one.
 
+## Telegram e2e harness
+
+`e2e/` checks the deployed stage and production bot and web app through the owner's
+Telegram account (`npm run e2e:stage`, `npm run e2e:prod`). `e2e/README.md` describes
+setup and runs. The owner runs `npm run e2e:login` in their own terminal, never through
+an agent. `e2e/.local/` holds the session and other personal data: never print, copy or
+commit anything from it, and name the bots only as "the stage bot" and "the production
+bot" in tracked files. A production run needs the owner's yes for that run.
+
 ## Configuration and feature switches
 
 - Every environment variable is declared and validated in `src/shared/config/`

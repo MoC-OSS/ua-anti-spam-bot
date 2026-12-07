@@ -1,8 +1,8 @@
-import { E2E_SESSION_FILE, loadHarnessConfig } from '../harness/config';
-import { printLine } from '../harness/print';
-import { askHidden } from '../harness/prompt';
-import { writeSessionString } from '../harness/session-store';
-import { createTelegramClient } from '../harness/telegram-client';
+import { E2E_SESSION_FILE, loadHarnessConfig } from '@e2e/harness/config';
+import { printLine } from '@e2e/harness/print';
+import { askHidden } from '@e2e/harness/prompt';
+import { writeSessionString } from '@e2e/harness/session-store';
+import { createTelegramClient } from '@e2e/harness/telegram-client';
 
 const main = async () => {
   const config = loadHarnessConfig('stage');

@@ -50,7 +50,12 @@ export const assertCanSend = (environment: HarnessEnvironment) => {
  * @param text - The message text.
  * @returns The sent message.
  */
-export const sendText = async (client: TelegramClient, config: HarnessConfig, peer: Api.TypeInputPeer | string, text: string) => {
+export const sendText = async (
+  client: TelegramClient,
+  config: HarnessConfig,
+  peer: Parameters<TelegramClient['sendMessage']>[0],
+  text: string,
+) => {
   assertCanSend(config.environment);
 
   return client.sendMessage(peer, { message: text });

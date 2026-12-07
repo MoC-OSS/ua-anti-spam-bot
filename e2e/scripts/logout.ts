@@ -1,7 +1,7 @@
-import { E2E_SESSION_FILE, readLocalValues } from '../harness/config';
-import { printLine } from '../harness/print';
-import { deleteSessionFile, readSessionString } from '../harness/session-store';
-import { createTelegramClient } from '../harness/telegram-client';
+import { E2E_SESSION_FILE, readLocalValues } from '@e2e/harness/config';
+import { printLine } from '@e2e/harness/print';
+import { deleteSessionFile, readSessionString } from '@e2e/harness/session-store';
+import { createTelegramClient } from '@e2e/harness/telegram-client';
 
 const main = async () => {
   const values = readLocalValues();

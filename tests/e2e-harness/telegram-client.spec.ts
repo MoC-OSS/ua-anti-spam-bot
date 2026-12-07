@@ -1,4 +1,4 @@
-import { assertCanSend, ProductionSendError } from '../../e2e/harness/telegram-client';
+import { assertCanSend, ProductionSendError } from '@e2e/harness/telegram-client';
 
 describe(assertCanSend.name, () => {
   it('refuses to send on production', () => {

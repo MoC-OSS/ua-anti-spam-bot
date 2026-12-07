@@ -41,3 +41,19 @@ export const createRedactor = (secrets: readonly (string | undefined)[]) => {
 };
 
 export const REDACTION_MARKER = MARKER;
+
+/**
+ * Collects the literal values a run must hide.
+ * @param values - The values of e2e/.local/.env.
+ * @param extras - The session string and the owner's identifiers.
+ * @returns The values to pass to createRedactor; chat ids and app short names stay visible.
+ */
+export const collectSecrets = (values: Record<string, string | undefined>, extras: readonly string[]) =>
+  [
+    ...Object.entries(values)
+      .filter(
+        ([key]) => !key.endsWith('_CHAT_ID') && !key.endsWith('_APP') && key !== 'E2E_PROD_CONFIRM' && key !== 'E2E_IGNORE_HTTPS_ERRORS',
+      )
+      .map(([, value]) => value),
+    ...extras,
+  ].filter((value): value is string => !!value);

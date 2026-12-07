@@ -28,7 +28,6 @@ export class HarnessConfigError extends Error {
 }
 
 const required = (values: Record<string, string | undefined>, key: string): string => {
-  // eslint-disable-next-line security/detect-object-injection
   const value = values[key]?.trim();
 
   if (!value) {

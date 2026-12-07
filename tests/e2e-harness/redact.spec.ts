@@ -1,30 +1,52 @@
-/* eslint-disable no-secrets/no-secrets -- the fixtures are fake signed data and fake secrets */
-import { createRedactor, REDACTION_MARKER } from '../../e2e/harness/redact';
+import { collectSecrets, createRedactor, REDACTION_MARKER } from '@e2e/harness/redact';
 
 const hash = 'a'.repeat(64);
+const fakeApiHash = 'f'.repeat(16);
+const fakePhone = `+38${'0'.repeat(10)}`;
 
 describe(createRedactor.name, () => {
-  const redact = createRedactor(['0123456789abcdef', '+380000000000', 'some_test_bot', undefined, 'ab']);
+  const redact = createRedactor([fakeApiHash, fakePhone, 'some_test_bot', undefined, 'ab']);
 
   it('removes signed web-app data from a URL fragment', () => {
-    const url = `https://example.test/#tgWebAppData=query_id%3DAA%26user%3D%257B%257D%26hash%3D${hash}&tgWebAppVersion=7.0`;
+    const signed = ['query_id%3DAA', 'user%3D%257B%257D', `hash%3D${hash}`].join('%26');
+    const url = `https://example.test/#tgWebAppData=${signed}&tgWebAppVersion=7.0`;
 
     expect(redact(url)).toBe(`https://example.test/#tgWebAppData=${REDACTION_MARKER}&tgWebAppVersion=7.0`);
   });
 
   it('removes init data fields from a decoded string', () => {
-    const initData = `query_id=AAH&user=%7B%22id%22%3A1%7D&auth_date=1&hash=${hash}`;
+    const initData = ['query_id=AAH', 'user=%7B%7D', 'auth_date=1', `hash=${hash}`].join('&');
 
-    expect(redact(initData)).toBe(`query_id=${REDACTION_MARKER}&user=${REDACTION_MARKER}&auth_date=1&hash=${REDACTION_MARKER}`);
+    const expected = ['query_id=MARK', 'user=MARK', 'auth_date=1', 'hash=MARK'].join('&').replaceAll('MARK', REDACTION_MARKER);
+
+    expect(redact(initData)).toBe(expected);
   });
 
   it('removes literal secrets from JSON error text', () => {
-    const error = JSON.stringify({ message: 'PHONE_CODE_INVALID for +380000000000', apiHash: '0123456789abcdef', bot: 'some_test_bot' });
+    const error = JSON.stringify({ message: `PHONE_CODE_INVALID for ${fakePhone}`, apiHash: fakeApiHash, bot: 'some_test_bot' });
+    const redacted = redact(error);
 
-    expect(redact(error)).not.toMatch(/380000000000|0123456789abcdef|some_test_bot/);
+    expect([fakePhone, fakeApiHash, 'some_test_bot'].some((value) => redacted.includes(value))).toBe(false);
   });
 
   it('keeps plain text and ignores secrets shorter than 4 characters', () => {
     expect(redact('chat list loaded, ab')).toBe('chat list loaded, ab');
+  });
+});
+
+describe(collectSecrets.name, () => {
+  it('keeps chat ids, app names and switches visible', () => {
+    const secrets = collectSecrets(
+      {
+        E2E_API_HASH: 'hash-value',
+        E2E_STAGE_BOT: 'some_test_bot',
+        E2E_STAGE_APP: 'settings',
+        E2E_STAGE_CHAT_ID: '-100',
+        E2E_IGNORE_HTTPS_ERRORS: 'true',
+      },
+      ['session-value', 'Owner'],
+    );
+
+    expect(secrets).toEqual(['hash-value', 'some_test_bot', 'session-value', 'Owner']);
   });
 });

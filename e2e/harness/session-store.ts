@@ -10,7 +10,6 @@ import { HarnessConfigError } from './config';
  */
 export const readSessionString = async (file: string): Promise<string> => {
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename
     const content = await readFile(file, 'utf8');
     const value = content.trim();
 
@@ -30,13 +29,9 @@ export const readSessionString = async (file: string): Promise<string> => {
  * @param value - The session string.
  */
 export const writeSessionString = async (file: string, value: string): Promise<void> => {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  // eslint-disable-next-line security/detect-non-literal-fs-filename
   await chmod(path.dirname(file), 0o700);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename
   await writeFile(file, value, { mode: 0o600 });
-  // eslint-disable-next-line security/detect-non-literal-fs-filename
   await chmod(file, 0o600);
 };
 

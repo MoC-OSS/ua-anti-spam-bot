@@ -39,7 +39,7 @@ e2e/
   scripts/logout.ts       ends the session and deletes the session file
   specs/stage/*.e2e.ts
   specs/prod/*.e2e.ts
-  .local/                 gitignored: .env, session/<env>.txt, artifacts/
+  .local/                 gitignored: .env, session/owner.txt, owner-ids.json, artifacts/
 ```
 
 ### D2. Telegram client: `teleproto` 1.236.0, pinned
@@ -54,7 +54,7 @@ Alternatives: `@mtproto/core` (installed, but stale and low-level); GramJS (arch
 
 `e2e/.local/.env` holds `E2E_API_ID`, `E2E_API_HASH` and, per environment, the bot username, the web-app short name and the test chat id. Bot usernames are local values: tracked files, test titles and the PR say only "the stage bot" and "the production bot". `e2e/env.example` lists the names with no values. The harness reads this file only and never the bot's `.env`.
 
-The owner runs `npm run e2e:login -- <env>` in their own terminal, so nothing of the login reaches an agent conversation. The script reads the phone, the code and the password with hidden input, sets the client log level to none, prints only "logged in", and writes the session string to `e2e/.local/session/<env>.txt` with mode `0600` in a `0700` folder.
+The owner runs `npm run e2e:login` in their own terminal, so nothing of the login reaches an agent conversation. The script reads the phone, the code and the password with hidden input, sets the client log level to none, prints only "logged in", and writes the session string to `e2e/.local/session/owner.txt` (one session serves both environments) with mode `0600` in a `0700` folder.
 
 ### D4. Signed web-app URL
 

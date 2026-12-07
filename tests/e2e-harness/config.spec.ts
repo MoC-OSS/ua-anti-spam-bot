@@ -1,4 +1,4 @@
-import { HarnessConfigError, parseHarnessConfig } from '../../e2e/harness/config';
+import { HarnessConfigError, parseHarnessConfig } from '@e2e/harness/config';
 
 const values = {
   E2E_API_ID: '12345',
