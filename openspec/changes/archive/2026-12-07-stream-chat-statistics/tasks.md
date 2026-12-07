@@ -9,5 +9,5 @@
 
 ## 3. Verification
 
-- [ ] 3.1 Send `/statistics` to the stage bot in a private chat and check both replies and the log line
+- [x] 3.1 Send `/statistics` to the stage bot in a private chat and check both replies and the log line
 - [x] 3.2 Run `npm run lint` and verify it passes
