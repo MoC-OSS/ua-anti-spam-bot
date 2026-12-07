@@ -84,6 +84,7 @@
     "vitest.config.ts",
     "src/**/*",
     "tests/**/*",
+    "e2e/**/*",
     "benchmarks/**/*",
     "dataset/**/*",
     "scripts/**/*",
