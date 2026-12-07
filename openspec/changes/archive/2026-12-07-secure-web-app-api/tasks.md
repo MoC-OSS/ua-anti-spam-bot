@@ -12,11 +12,11 @@
 
 ## 3. Stage checks
 
-- [ ] 3.1 Add stage e2e checks: the test group gets `200`, an unknown chat gets `403` on `GET /api/chats/:id` and `PUT /api/settings`, and init data without its user gets `403`; verify with `npm run e2e:stage` after the stage deploy
+- [x] 3.1 Add stage e2e checks: the test group gets `200`, an unknown chat gets `403` on `GET /api/chats/:id` and `PUT /api/settings`, and init data without its user gets `403`; verify with `npm run e2e:stage` after the stage deploy
 
 ## 4. Verification
 
-- [ ] 4.1 Run `npm run lint` and verify it passes
+- [x] 4.1 Run `npm run lint` and verify it passes
 
 ## Workflow follow-up
 
