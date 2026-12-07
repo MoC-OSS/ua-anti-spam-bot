@@ -7,12 +7,13 @@ code does not show.
 
 | Service | Entry point | Runs in ECS as |
 |---|---|---|
-| Telegram bot (grammY) | `src/bot/index.ts` | `bot` |
-| REST API for the web app (`ua-anti-spam-bot-fe`) | `src/server/index.ts` | `backend` |
+| Telegram bot (grammY) and the REST API for the web app (`/api`, `BOT_PORT`) | `src/bot/index.ts` → `src/bot/bot-server.ts` | `bot` |
+| ML server (`/process`, `/tensor`, `/swindlers`, `/image`, `/parse-video`) and the alarm webhook | `src/server/index.ts` | `backend` |
 | Research userbot (MTProto) | `src/userbot/index.ts` | not deployed |
 
-The API in `src/server/api.router.ts` is a contract with the web app, which mirrors it in
-its `src/app/shared/type/`. A response change must stay readable by the web app that is
+The web-app API is defined in `src/server/api.router.ts` but served by the bot process.
+It is a contract with the web app (`ua-anti-spam-bot-fe`), which mirrors it in its
+`src/app/shared/type/`. A response change must stay readable by the web app that is
 deployed now: add fields, do not rename or remove them in the same release. A change that
 needs the web app is one OpenSpec change here, with the web-app tasks in its `tasks.md`.
 
