@@ -2,13 +2,13 @@
 
 ## 1. Bot: chat-settings helper
 
-- [ ] 1.1 Add `src/server/chat-settings.util.ts` with the default chat settings and `withLockedAlarmSettings(incoming, stored, isAlarmEnabled)`; verify with `tests/server/chat-settings.util.spec.ts` covering alerts on, alerts off with stored settings, and alerts off with no stored session
-- [ ] 1.2 Add `ChatFeatures` (`airRaidAlert: boolean`) to `src/shared/types/session.ts` and `features` to `ChatData`; verify `npm run lint:type-check` passes
+- [x] 1.1 Add `src/server/chat-settings.util.ts` with the default chat settings and `withLockedAlarmSettings(incoming, stored, isAlarmEnabled)`; verify with `tests/server/chat-settings.util.spec.ts` covering alerts on, alerts off with stored settings, and alerts off with no stored session
+- [x] 1.2 Add `ChatFeatures` (`airRaidAlert: boolean`) to `src/shared/types/session.ts` and `features` to `ChatData`; verify `npm run lint:type-check` passes
 
 ## 2. Bot: API endpoints
 
-- [ ] 2.1 `GET /api/chats/:id` returns `features.airRaidAlert = !DISABLE_ALARM_API` and uses the shared defaults; verify with `tests/server/api.router.spec.ts` (supertest) for both switch states, including empty `regions`/`alerts` while off
-- [ ] 2.2 `PUT /api/settings` saves `withLockedAlarmSettings(...)` built from the stored chat session; verify with `tests/server/api.router.spec.ts` that alarm fields are kept while off, saved while on, and other settings are saved in both states
+- [x] 2.1 `GET /api/chats/:id` returns `features.airRaidAlert = !DISABLE_ALARM_API` and uses the shared defaults; verify with `tests/server/api.router.spec.ts` (supertest) for both switch states, including empty `regions`/`alerts` while off
+- [x] 2.2 `PUT /api/settings` saves `withLockedAlarmSettings(...)` built from the stored chat session; verify with `tests/server/api.router.spec.ts` that alarm fields are kept while off, saved while on, and other settings are saved in both states
 
 ## 3. Web app (`ua-anti-spam-bot-fe`, branch `feature/UABOT-113-update-air-raid-region-selection`)
 
