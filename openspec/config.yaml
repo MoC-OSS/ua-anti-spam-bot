@@ -1,0 +1,21 @@
+schema: spec-driven
+
+context: |
+  The bot repository owns the REST API contract with the web app (MoC-OSS/ua-anti-spam-bot-fe,
+  an Angular Telegram WebApp). A change that needs web-app work is planned here, in one change.
+  Merging into develop deploys stage automatically; merging into master deploys production.
+  The user releases develop to master personally after testing stage.
+  Integrations that can be switched off (DISABLE_ALARM_API, DISABLE_GOOGLE_API, DISABLE_LOGS_CHAT)
+  stay switched off in an environment until the user opts in.
+  Write all artifacts in English.
+
+rules:
+  proposal:
+    - State the impact on stage and production, and whether the web app must change.
+  design:
+    - When the API response changes, show the response shape before and after, and explain how the web app that is deployed now keeps working.
+  specs:
+    - Each requirement that depends on a DISABLE_* switch has a scenario for the switched-off state.
+  tasks:
+    - Group web-app tasks under their own heading that names ua-anti-spam-bot-fe.
+    - End with a verification task that runs npm run lint here and the web-app checks when the web app changes.

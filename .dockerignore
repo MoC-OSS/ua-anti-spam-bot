@@ -1,4 +1,5 @@
 node_modules
+vendor
 npm-debug.log
 .env
 .DS_Store
@@ -9,3 +10,6 @@ npm-debug.log
 .vscode
 coverage
 dist
+
+# Telegram e2e harness, holds a local session
+e2e/

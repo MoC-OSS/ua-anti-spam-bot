@@ -9,6 +9,7 @@ telegraf-session.json
 .env.prod
 .env.dev
 .env.stg
+.env.*
 last-ctx.json
 negatives.json
 positives.json
@@ -17,3 +18,6 @@ coverage
 .DS_Store
 */.DS_Store
 .agents
+
+# Telegram e2e harness: credentials, session, run output
+e2e/.local/
