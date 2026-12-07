@@ -39,9 +39,12 @@ export class StatisticsCommand {
       return;
     }
 
-    this.currentRun = this.collectAndReply(context).finally(() => {
-      this.currentRun = null;
-    });
+    // The run is not awaited, so nothing above it catches a failure of the error replies themselves
+    this.currentRun = this.collectAndReply(context)
+      .catch((error: unknown) => handleError(error, 'STATISTICS'))
+      .finally(() => {
+        this.currentRun = null;
+      });
 
     await context.replyWithChatAction('typing').catch(() => null);
   };

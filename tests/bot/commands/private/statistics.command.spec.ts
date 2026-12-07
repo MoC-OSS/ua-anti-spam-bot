@@ -186,6 +186,18 @@ describe('StatisticsCommand', () => {
     });
 
     describe('negative cases', () => {
+      it('should settle the run when the error replies fail too', async () => {
+        const replySpy = vi.spyOn(StatisticsCommand.prototype, 'collectAndReply').mockRejectedValueOnce(new Error('Telegram down'));
+
+        await user.sendCommand('/statistics');
+
+        // Vitest fails the run on an unhandled rejection
+        await statsCommand.currentRun;
+        expect(statsCommand.currentRun).toBeNull();
+
+        replySpy.mockRestore();
+      });
+
       it('should report the error without sending chat sessions', async () => {
         mockIterateChatRecords.mockImplementation(async function* iterate() {
           yield* [];
