@@ -11,15 +11,13 @@ import type { GrammyContext } from '@app-types/context';
 
 import { mockChatSession } from '@test-helpers/session-mocks';
 
-const { mockGetChatSessions, mockAppendToSheet } = vi.hoisted(() => ({
-  mockGetChatSessions: vi.fn(),
+const { mockIterateChatRecords, mockAppendToSheet } = vi.hoisted(() => ({
+  mockIterateChatRecords: vi.fn(),
   mockAppendToSheet: vi.fn(),
 }));
 
-vi.mock('@services/redis.service', () => ({
-  redisService: {
-    getChatSessions: mockGetChatSessions,
-  },
+vi.mock('@db/redis.client', () => ({
+  iterateChatRecords: mockIterateChatRecords,
 }));
 
 vi.mock('@services/statistics-google.service', () => ({
@@ -34,6 +32,7 @@ vi.mock('@utils/optimize-write-context.util', () => ({
 
 const mockChatSessions = [
   {
+    id: '-100',
     payload: {
       chatType: 'supergroup',
       isBotAdmin: true,
@@ -68,6 +67,7 @@ const mockChatSessions = [
     },
   },
   {
+    id: '-200',
     payload: {
       chatType: 'group',
       isBotAdmin: false,
@@ -77,6 +77,7 @@ const mockChatSessions = [
     },
   },
   {
+    id: '300',
     payload: {
       chatType: 'private',
       isBotAdmin: false,
@@ -93,6 +94,18 @@ let user: User<GrammyContext>;
 const bot = new Bot<GrammyContext>('mock');
 const statsCommand = new StatisticsCommand();
 const { mockChatSessionMiddleware } = mockChatSession({});
+
+const batchesOf = (...batches: unknown[][]) =>
+  async function* iterate() {
+    yield* batches.map((records) => ({ records, scannedKeys: records.length + 10 }));
+  };
+
+const sentTexts = () => chats.outgoing.getAll<'sendMessage'>().map((request) => request?.payload.text);
+
+const sendStatistics = async () => {
+  await user.sendCommand('/statistics');
+  await statsCommand.currentRun;
+};
 
 describe('StatisticsCommand', () => {
   beforeAll(async () => {
@@ -112,7 +125,7 @@ describe('StatisticsCommand', () => {
   beforeEach(() => {
     chats.clear();
     vi.clearAllMocks();
-    mockGetChatSessions.mockResolvedValue(mockChatSessions);
+    mockIterateChatRecords.mockImplementation(batchesOf(mockChatSessions.slice(0, 2), mockChatSessions.slice(2)));
     // eslint-disable-next-line unicorn/no-useless-undefined
     mockAppendToSheet.mockResolvedValue(undefined);
   });
@@ -120,42 +133,85 @@ describe('StatisticsCommand', () => {
   describe('middleware', () => {
     describe('positive cases', () => {
       it('should reply with statistics messages', async () => {
-        await user.sendCommand('/statistics');
+        await sendStatistics();
 
         const methods = chats.outgoing.getMethods();
 
         expect(methods).toContain('sendChatAction');
-        expect(methods.filter((method) => method === 'sendMessage').length).toBeGreaterThanOrEqual(2);
+        expect(methods.filter((method) => method === 'sendMessage')).toHaveLength(2);
       });
 
-      it('should call appendToSheet with statistics data', async () => {
-        await user.sendCommand('/statistics');
+      it('should append the totals from all batches to the sheet', async () => {
+        await sendStatistics();
 
         expect(mockAppendToSheet).toHaveBeenCalledTimes(1);
-        const callArguments = mockAppendToSheet.mock.calls[0][0];
+        const [row] = mockAppendToSheet.mock.calls[0] as [unknown[]];
 
-        expect(Array.isArray(callArguments)).toBe(true);
-        expect(callArguments.length).toBeGreaterThan(0);
+        // date, total sessions, users, supergroups, groups, admin chats, member chats, removed, private, channels, 21 features
+        expect(row.slice(1, 10)).toEqual([3, 101, 1, 1, 1, 1, 1, 1, 0]);
+        expect(row).toHaveLength(31);
       });
 
       it('should handle empty chat sessions', async () => {
-        mockGetChatSessions.mockResolvedValue([]);
+        mockIterateChatRecords.mockImplementation(batchesOf([]));
 
-        await user.sendCommand('/statistics');
+        await sendStatistics();
 
         expect(chats.outgoing.getMethods()).toContain('sendMessage');
+      });
+
+      it('should answer a second call while a run is in progress and start no second scan', async () => {
+        let release: (() => void) | undefined;
+
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+
+        mockIterateChatRecords.mockImplementation(async function* iterate() {
+          await gate;
+          yield { records: mockChatSessions, scannedKeys: 3 };
+        });
+
+        await user.sendCommand('/statistics');
+        await user.sendCommand('/statistics');
+
+        expect(sentTexts()).toContain('Statistics are already being collected, please wait.');
+
+        release?.();
+        await statsCommand.currentRun;
+
+        expect(mockIterateChatRecords).toHaveBeenCalledTimes(1);
+        expect(statsCommand.currentRun).toBeNull();
       });
     });
 
     describe('negative cases', () => {
-      it('should send error messages when getChatSessions fails', async () => {
-        mockGetChatSessions.mockRejectedValueOnce(new Error('Redis error'));
+      it('should settle the run when the error replies fail too', async () => {
+        const replySpy = vi.spyOn(StatisticsCommand.prototype, 'collectAndReply').mockRejectedValueOnce(new Error('Telegram down'));
 
         await user.sendCommand('/statistics');
 
+        // Vitest fails the run on an unhandled rejection
+        await statsCommand.currentRun;
+        expect(statsCommand.currentRun).toBeNull();
+
+        replySpy.mockRestore();
+      });
+
+      it('should report the error without sending chat sessions', async () => {
+        mockIterateChatRecords.mockImplementation(async function* iterate() {
+          yield* [];
+          throw new Error('Redis error');
+        });
+
+        await sendStatistics();
+
         const methods = chats.outgoing.getMethods();
 
-        expect(methods.filter((method) => method === 'sendMessage').length).toBeGreaterThan(0);
+        expect(sentTexts()).toContain('Cannot get statistics');
+        expect(methods.filter((method) => method === 'sendDocument').length).toBeLessThanOrEqual(2);
+        expect(mockAppendToSheet).not.toHaveBeenCalled();
+        expect(statsCommand.currentRun).toBeNull();
       });
     });
   });
