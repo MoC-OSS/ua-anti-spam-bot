@@ -34,6 +34,15 @@ describe('environmentSchema', () => {
       expect(environmentSchema.parse({ BACKEND_PROTOCOL: 'https' }).BACKEND_PROTOCOL).toBe('https');
     });
 
+    it('should lower-case BACKEND_PROTOCOL', () => {
+      expect(environmentSchema.parse({ BACKEND_PROTOCOL: ' HTTPS ' }).BACKEND_PROTOCOL).toBe('https');
+    });
+
+    it('should treat a blank BACKEND_PROTOCOL as unset', () => {
+      expect(environmentSchema.parse({ BACKEND_PROTOCOL: '' }).BACKEND_PROTOCOL).toBe('http');
+      expect(environmentSchema.parse({ BACKEND_PROTOCOL: '  ' }).BACKEND_PROTOCOL).toBe('http');
+    });
+
     it('should parse ENV enum values', () => {
       expect(environmentSchema.parse({ ENV: 'local' }).ENV).toBe('local');
       expect(environmentSchema.parse({ ENV: 'develop' }).ENV).toBe('develop');
