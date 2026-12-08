@@ -25,11 +25,18 @@ vi.mock('@utils/error-handler.util', () => ({ handleError: vi.fn() }));
 
 const BOT_ID = 1001;
 
-const createContext = ({ chatId = 42, chatType = 'private', fromId = 42, session = {} as Record<string, unknown> } = {}) =>
+const createContext = ({
+  chatId = 42,
+  chatType = 'private',
+  fromId = 42,
+  match = 'draft-1',
+  session = {} as Record<string, unknown>,
+} = {}) =>
   ({
     chat: { id: chatId, type: chatType },
     from: { id: fromId },
     me: { id: BOT_ID },
+    match,
     msg: { text: 'Hello all', entities: [{ type: 'bold', offset: 0, length: 5 }] },
     session: { step: 'idle', ...session },
     reply: vi.fn().mockResolvedValue({}),
@@ -38,7 +45,7 @@ const createContext = ({ chatId = 42, chatType = 'private', fromId = 42, session
     t: vi.fn((key: string, parameters?: unknown) => (parameters ? `${key}:${JSON.stringify(parameters)}` : key)),
   }) as any;
 
-const draft = (step: string) => ({ step, updatesText: 'Hello all', textEntities: [], updatesTargetCount: 3 });
+const draft = (step: string) => ({ step, updatesText: 'Hello all', textEntities: [], updatesTargetCount: 3, updatesDraftId: 'draft-1' });
 
 describe('UpdatesCommand', () => {
   let command: UpdatesCommand;
@@ -80,6 +87,7 @@ describe('UpdatesCommand', () => {
       await command.confirmation()(context);
 
       expect(context.session).toMatchObject({ step: 'messageSending', updatesText: 'Hello all', updatesTargetCount: 3 });
+      expect(context.session.updatesDraftId).toEqual(expect.any(String));
       expect(context.reply).toHaveBeenCalledWith('updates-confirmation\nupdates-total-chats:{"count":3}');
       expect(context.reply).toHaveBeenCalledWith('Hello all', expect.objectContaining({ reply_markup: expect.anything() }));
       expect(mockStartBroadcast).not.toHaveBeenCalled();
@@ -140,6 +148,15 @@ describe('UpdatesCommand', () => {
       await command.messageSendingStep(context, 'test');
 
       expect(mockStartBroadcast).toHaveBeenCalledOnce();
+    });
+
+    it('should start nothing from a menu of an older draft', async () => {
+      const context = createContext({ match: 'draft-0', session: draft('liveConfirmation') });
+
+      await command.messageSendingStep(context, 'live-yes');
+      await command.messageSendingStep(context, 'test');
+
+      expect(mockStartBroadcast).not.toHaveBeenCalled();
     });
 
     it('should start nothing outside the creator private chat', async () => {

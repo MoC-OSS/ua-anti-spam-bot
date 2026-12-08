@@ -27,7 +27,8 @@ export type BroadcastQueue = 'private' | 'supergroup';
 
 export const LEASE_MS = 60_000;
 
-const JOB_TTL_SECONDS = 86_400;
+/** Keys of a job expire 3 days after its last step, so a forgotten job never resumes later. */
+const JOB_TTL_SECONDS = 3 * 86_400;
 
 export interface BroadcastJob {
   id: string;

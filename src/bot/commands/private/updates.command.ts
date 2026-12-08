@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { Menu } from '@grammyjs/menu';
 
 import { creatorId, logsChat } from '@bot/creator';
@@ -38,6 +40,15 @@ export function getTestTargets(): GetTestTargetsReturn {
   return { supergroup: hasLogsChat ? [String(logsChat)] : [], private: [String(creatorId)] };
 }
 
+type UpdatesAction = 'cancel' | 'dry' | 'live' | 'live-yes' | 'test';
+
+/**
+ * The draft id that a menu button carries.
+ * @param context - Grammy menu context
+ * @returns The draft id of the session
+ */
+const draftPayload = (context: GrammyMenuContext) => context.session.updatesDraftId ?? '';
+
 export class UpdatesCommand {
   private menu: Menu<GrammyMenuContext> | undefined;
 
@@ -55,6 +66,8 @@ export class UpdatesCommand {
 
     context.session.updatesText = userInput;
     context.session.textEntities = textEntities ?? undefined;
+    // Buttons carry the draft id, so a menu of an older draft starts nothing
+    context.session.updatesDraftId = randomUUID();
     context.session.step = 'messageSending';
     await context.replyWithChatAction('typing');
 
@@ -67,36 +80,30 @@ export class UpdatesCommand {
   }
 
   initMenu() {
+    const button = (key: string, action: UpdatesAction) =>
+      [
+        { text: (context: GrammyMenuContext) => context.t(key), payload: draftPayload },
+        (context: GrammyMenuContext) => this.messageSendingStep(context, action),
+      ] as const;
+
     this.menu = new Menu<GrammyMenuContext>('approveUpdatesMenu')
-      .text(
-        (context) => context.t('updates-button-live'),
-        (context) => this.messageSendingStep(context, 'live'),
-      )
+      .text(...button('updates-button-live', 'live'))
       .row()
-      .text(
-        (context) => context.t('updates-button-test'),
-        (context) => this.messageSendingStep(context, 'test'),
-      )
-      .text(
-        (context) => context.t('updates-button-dry'),
-        (context) => this.messageSendingStep(context, 'dry'),
-      )
+      .text(...button('updates-button-test', 'test'))
+      .text(...button('updates-button-dry', 'dry'))
       .row()
-      .text(
-        (context) => context.t('updates-button-cancel'),
-        (context) => this.messageSendingStep(context, 'cancel'),
-      );
+      .text(...button('updates-button-cancel', 'cancel'));
 
     this.liveMenu = new Menu<GrammyMenuContext>('updatesLiveMenu')
       .text(
-        (context) => context.t('updates-button-live-yes', { count: context.session.updatesTargetCount ?? 0 }),
+        {
+          text: (context) => context.t('updates-button-live-yes', { count: context.session.updatesTargetCount ?? 0 }),
+          payload: draftPayload,
+        },
         (context) => this.messageSendingStep(context, 'live-yes'),
       )
       .row()
-      .text(
-        (context) => context.t('updates-button-live-no'),
-        (context) => this.messageSendingStep(context, 'cancel'),
-      );
+      .text(...button('updates-button-live-no', 'cancel'));
 
     this.menu.register(this.liveMenu);
 
@@ -124,7 +131,7 @@ export class UpdatesCommand {
    * @param context - Grammy bot context
    * @param action - The pressed button
    */
-  async messageSendingStep(context: GrammyContext, action: 'cancel' | 'dry' | 'live' | 'live-yes' | 'test') {
+  async messageSendingStep(context: GrammyContext, action: UpdatesAction) {
     const { step } = context.session;
 
     const expectedSteps = { 'live-yes': ['liveConfirmation'], cancel: ['messageSending', 'liveConfirmation'] }[action as string] ?? [
@@ -132,7 +139,9 @@ export class UpdatesCommand {
     ];
 
     // An old menu, a second press or another chat starts nothing
-    if (!isCreatorPrivateChat(context) || !expectedSteps.includes(step ?? '') || !context.session.updatesText) {
+    const isCurrentDraft = !!context.session.updatesDraftId && context.match === context.session.updatesDraftId;
+
+    if (!isCreatorPrivateChat(context) || !expectedSteps.includes(step ?? '') || !context.session.updatesText || !isCurrentDraft) {
       return;
     }
 
@@ -255,6 +264,7 @@ export class UpdatesCommand {
     context.session.updatesText = undefined;
     context.session.textEntities = undefined;
     context.session.updatesTargetCount = undefined;
+    context.session.updatesDraftId = undefined;
   }
 
   /**

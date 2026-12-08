@@ -25,6 +25,6 @@ The creator's `/updates` broadcast to every supergroup and private chat (about 3
 ## Impact
 
 - Code: `src/bot/commands/private/updates.command.ts`, a new `src/services/broadcast/` (job store, worker, sender), `src/bot/composers/creator-command.composer.ts`, `src/bot/index.ts` (start and stop the worker), `src/locales/*.ftl`, `docker-compose.yaml` (Redis 7 for `LMOVE`), tests.
-- Redis: new keys under `broadcast:*`, at most one job; the queues hold chat ids only (about 1 MB at 32k chats). Keys expire one day after the job's last step.
+- Redis: new keys under `broadcast:*`, at most one job; the queues hold chat ids only (about 1 MB at 32k chats). Keys expire three days after the job's last step.
 - Stage and production: the bot starts the worker on startup; with no job it only reads one key. No env or infra change. Production ElastiCache runs Redis 7.
 - Web app: no change.

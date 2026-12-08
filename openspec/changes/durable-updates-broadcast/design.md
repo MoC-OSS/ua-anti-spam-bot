@@ -19,7 +19,7 @@ All under `broadcast:`, which no session selector matches.
 | `broadcast:queue:private` | list | chat ids |
 | `broadcast:lock` | string | lease owner (a random UUID made at process start), `PX 60000` |
 
-Every write of the preparing handler and the worker runs in one Lua script that first checks `GET broadcast:lock == <me>` and `HGET broadcast:job id == <jobId>`, and refreshes `EXPIRE 1 day` on the three job keys. A process that lost the lease therefore cannot change the job, and keys of an active job do not expire; an abandoned job disappears one day after its last step. The job is created by one script (`HSETNX`-style check, all fields, `EXPIRE`), so no partial job exists. The creator commands `/updates_cancel` and `/updates_resume` use scripts that check only the job id and the bot id, so they work while the worker holds the lease; they only stop or continue a job and never send.
+Every write of the preparing handler and the worker runs in one Lua script that first checks `GET broadcast:lock == <me>` and `HGET broadcast:job id == <jobId>`, and refreshes `EXPIRE 3 days` on the three job keys. A process that lost the lease therefore cannot change the job, and keys of an active job do not expire; an abandoned job disappears three days after its last step, and the pause message says so. The job is created by one script (`HSETNX`-style check, all fields, `EXPIRE`), so no partial job exists. The creator commands `/updates_cancel` and `/updates_resume` use scripts that check only the job id and the bot id, so they work while the worker holds the lease; they only stop or continue a job and never send.
 
 ## Lease
 
@@ -34,7 +34,7 @@ Every write of the preparing handler and the worker runs in one Lua script that 
 2. Create (approve handler): take the lease, else reply "a broadcast is running or finishing" and stop. `HSETNX broadcast:job id <uuid>`; 0 → reply "already running", release the lease, stop. Write the fields with `status preparing`. Fill the queues in chunks of 1000 with the lease-checked script:
    - live and dry: the batched SCAN read, supergroups and private chats where the bot is not removed, each chat once;
    - test: the creator's private chat (`creatorId`), and the logs chat only when `ENV` is `production` and `DISABLE_LOGS_CHAT` is off.
-   Set `total` and `status running`, release the lease, reply "started" with the total, and wake the worker. The session step goes to `idle` and the saved text is cleared before the job is created, so a second press on an old menu does nothing (`sequentialize` handles the two presses one after another). Any error during preparation deletes the job keys, releases the lease and tells the creator nothing was sent.
+   Set `total` and `status running`, release the lease, reply "started" with the total, and wake the worker. Each draft gets a random id that every menu button carries as its payload; a press counts only when the payload equals the current draft id and the step matches. The session step goes to `idle` and the draft is cleared before the job is created, so a second press or a button of an older menu does nothing (`sequentialize` handles the two presses one after another). Any error during preparation deletes the job keys, releases the lease and tells the creator nothing was sent.
 3. Worker (`BroadcastWorker`, one per process), started in `src/bot/index.ts` after `bot.init()` with a dedicated `Api(token, { timeoutSeconds: 20 })`. Its entry points (startup, wake, timers) catch and log every error; nothing reaches an unhandled rejection.
    - No job → idle. `botId` differs → idle, log once. Take the lease, else retry in 30 s.
    - `preparing` with the lease free: the preparing process died → delete the keys, tell the creator nothing was sent.
@@ -51,7 +51,7 @@ Every write of the preparing handler and the worker runs in one Lua script that 
 - Jobs start only from the creator's private chat, after a count and a second confirmation for live.
 - `sendMessage` is reached only through the worker's live sender; dry run has no `Api`; a mode outside the white list ends the loop.
 - A job runs only in the bot whose id created it; status and cancel check the id too, so a stage or local bot on another Redis cannot touch a production job.
-- `preparing` never sends; a job not touched for 15 min pauses instead of resuming; keys expire one day after the last step.
+- `preparing` never sends; a job not touched for 15 min pauses instead of resuming; keys expire three days after the last step.
 - Lease-checked scripts and the 20 s send timeout keep two processes from sending in parallel.
 - Tests assert: no `sendMessage` without the second confirmation; none in dry run; test mode reaches exactly the creator's private chat (and the logs chat on production); a crash at any step sends no chat twice; stale jobs pause.
 

@@ -34,6 +34,7 @@ export interface UpdatesSessionData {
   updatesText: string;
   textEntities: MessageEntity[];
   updatesTargetCount: number;
+  updatesDraftId: string;
 }
 
 export type RoleMode = 'user';
