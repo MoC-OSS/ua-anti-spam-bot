@@ -87,7 +87,8 @@ describe('UpdatesCommand', () => {
       await command.confirmation()(context);
 
       expect(context.session).toMatchObject({ step: 'messageSending', updatesText: 'Hello all', updatesTargetCount: 3 });
-      expect(context.session.updatesDraftId).toEqual(expect.any(String));
+      // Menu id, button position, draft id and hash must fit Telegram's 64-byte callback data
+      expect(context.session.updatesDraftId).toMatch(/^[\da-f]{12}$/);
       expect(context.reply).toHaveBeenCalledWith('updates-confirmation\nupdates-total-chats:{"count":3}');
       expect(context.reply).toHaveBeenCalledWith('Hello all', expect.objectContaining({ reply_markup: expect.anything() }));
       expect(mockStartBroadcast).not.toHaveBeenCalled();
