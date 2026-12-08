@@ -352,6 +352,7 @@ updates-done-count = Було відправлено { $success }/{ $total } п�
 updates-declined = Вибач, але у тебе немає прав для цієї команди.😞
 updates-button-live = Надіслати всім ✅
 updates-button-test = Тест: мені і в лог-чат 🧪
+updates-button-test-me = Тест: тільки мені 🧪
 updates-button-dry = Пробний прогін 🔍
 updates-button-live-yes = Так, надіслати всім { $count } чатам
 updates-button-live-no = Ні, скасувати ⛔️
@@ -361,7 +362,10 @@ updates-already-running = Розсилка вже йде або завершує
 updates-prepare-failed = Розсилка не запустилась. Нічого не надіслано.
 updates-resumed = Розсилка продовжується після перезапуску. Лишилось чатів: { $left }. Невідома доставка після збоїв: { $unknown }.
 updates-paused-stale = Розсилка зупинилась о { $since } і стоїть на паузі. Надіслано: { $sent }, лишилось чатів: { $left }. /updates_resume продовжує, /updates_cancel зупиняє. Розсилка видалиться через 3 дні після зупинки.
-updates-summary = Розсилка завершена ({ $mode }, { $status }) за { $minutes } хв.
+updates-summary = Розсилку { $status ->
+        [cancelled] скасовано
+       *[finished] завершено
+    } ({ $mode }) за { $minutes } хв.
     Всього: { $total }, надіслано: { $sent }, заблоковано: { $blocked }, помилки: { $failed }, невідомо: { $unknown }.
     Живий прогін на ці чати займе приблизно { $liveMinutes } хв.
 updates-no-job = Розсилки немає.

@@ -1,6 +1,6 @@
 /**
- * Runs against a real Redis 7 when REDIS_TEST_URL is set: start `redis:7-alpine` in Docker on port 6390 and set
- * REDIS_TEST_URL to its URL. The tests step through runs and crashes one after another, so they await in loops.
+ * Runs against a real Redis 7 when REDIS_TEST_URL is set (CI sets it): start `redis:7-alpine` with
+ * `docker compose up -d redis` and point REDIS_TEST_URL at it. Each test deletes the broadcast keys. The tests step through runs and crashes one after another, so they await in loops.
  */
 /* eslint-disable no-await-in-loop, no-loop-func, sonarjs/pseudo-random */
 import { randomUUID } from 'node:crypto';
@@ -181,7 +181,9 @@ describe.skipIf(!redisUrl)('broadcast with Redis', () => {
     await waitFor(jobGone(admin));
 
     expect(ids()).toEqual([...list.slice(0, 5), ...list.slice(5, 9)].map((session) => session.id));
-    expect(notes.at(-1)).toMatchObject({ key: 'updates-summary', parameters: { sent: 9, total: 9, status: 'running' } });
+    expect(notes.at(-1)).toMatchObject({ key: 'updates-summary', parameters: { sent: 9, total: 9, status: 'finished' } });
+    // Fewer than 10 targets: no progress messages
+    expect(notes.map((note) => note.key)).not.toContain('updates-progress');
     expect(await admin.exists(broadcastKeys.lock)).toBe(0);
   });
 

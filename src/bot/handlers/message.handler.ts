@@ -7,6 +7,7 @@ import { processHandler } from '@server/process.handler';
 import { redisService } from '@services/redis.service';
 
 import { environmentConfig } from '@shared/config';
+import { getBackendUrl } from '@shared/config/backend-url';
 
 import type { TensorService } from '@tensor/tensor.service';
 
@@ -16,7 +17,7 @@ import type { SwindlerTensorResult } from '@app-types/swindlers';
 import { handleError } from '@utils/error-handler.util';
 import { logger } from '@utils/logger.util';
 
-const host = `http://${environmentConfig.HOST}:${environmentConfig.PORT}`;
+const host = getBackendUrl(environmentConfig);
 
 /** Return type for processTensorMessage containing the swindler tensor prediction result. */
 export interface MessageHandlerProcessTensorMessageReturn {
