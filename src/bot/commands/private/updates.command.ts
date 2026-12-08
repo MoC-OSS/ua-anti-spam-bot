@@ -64,6 +64,14 @@ export class UpdatesCommand {
     const userInput = context.msg?.text;
     const textEntities = context.msg?.entities;
 
+    // A command typed instead of the text ends the draft; it never becomes the broadcast text
+    if (textEntities?.some((entity) => entity.type === 'bot_command' && entity.offset === 0)) {
+      this.resetSession(context);
+      await context.reply(context.t('updates-cancelled'));
+
+      return;
+    }
+
     context.session.updatesText = userInput;
     context.session.textEntities = textEntities ?? undefined;
     // Buttons carry the draft id, so a menu of an older draft starts nothing
@@ -86,7 +94,7 @@ export class UpdatesCommand {
         (context: GrammyMenuContext) => this.messageSendingStep(context, action),
       ] as const;
 
-    this.menu = new Menu<GrammyMenuContext>('approveUpdatesMenu')
+    this.menu = new Menu<GrammyMenuContext>('approveUpdatesMenu', { onMenuOutdated: false })
       .text(...button('updates-button-live', 'live'))
       .row()
       .text(...button('updates-button-test', 'test'))
@@ -94,7 +102,7 @@ export class UpdatesCommand {
       .row()
       .text(...button('updates-button-cancel', 'cancel'));
 
-    this.liveMenu = new Menu<GrammyMenuContext>('updatesLiveMenu')
+    this.liveMenu = new Menu<GrammyMenuContext>('updatesLiveMenu', { onMenuOutdated: false })
       .text(
         {
           text: (context) => context.t('updates-button-live-yes', { count: context.session.updatesTargetCount ?? 0 }),

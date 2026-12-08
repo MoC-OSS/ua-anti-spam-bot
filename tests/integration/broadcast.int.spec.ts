@@ -471,6 +471,34 @@ describe.skipIf(!redisUrl)('broadcast with Redis', () => {
     expect(notes.at(-1)).toMatchObject({ key: 'updates-summary', parameters: { status: 'cancelled' } });
   });
 
+  it('should finish a cancelled job that a crash left with a chat in flight', async () => {
+    await start('live', sessions(3, 3));
+    // A crashed process took a chat and never recorded it
+    const chatId = await admin.lPop(broadcastKeys.supergroupQueue);
+
+    await admin.hSet(broadcastKeys.job, 'inflight', chatId!);
+    const { worker, store } = track(await makeWorker('a'));
+    const job = await store.getJob();
+
+    expect(await store.cancel(job!.id, BOT_ID)).toBe(true);
+    worker.start();
+    await waitFor(jobGone(admin));
+
+    expect(delivered).toEqual([]);
+    expect(notes.at(-1)).toMatchObject({ key: 'updates-summary', parameters: { status: 'cancelled', unknown: 1 } });
+  });
+
+  it('should tell about a resume once per job, not on every pass', async () => {
+    await start('live', sessions(3, 3));
+    await admin.hSet(broadcastKeys.job, 'sent', '1');
+    const { worker } = track(await makeWorker('a'));
+
+    worker.wake();
+    await worker.idle();
+
+    expect(notes.filter((note) => note.key === 'updates-resumed')).toHaveLength(1);
+  });
+
   it('should stop during a 429 wait within 2 s and keep the chat in the queue', async () => {
     await start('live', sessions(3, 3));
 

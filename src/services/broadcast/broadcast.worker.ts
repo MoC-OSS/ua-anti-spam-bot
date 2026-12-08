@@ -16,6 +16,9 @@ export const LIVE_PACE_MS = 200;
 
 export const STALE_AFTER_MS = 15 * 60 * 1000;
 
+/** A dry run sends nothing; the short pause keeps its Redis calls from crowding out the bot's own. */
+export const DRY_PACE_MS = 10;
+
 export type BroadcastTexts = (locale: string, key: string, parameters?: Record<string, number | string>) => string;
 
 export interface BroadcastWorkerOptions {
@@ -27,6 +30,7 @@ export interface BroadcastWorkerOptions {
   texts: BroadcastTexts;
   now?: () => number;
   paceMs?: number;
+  dryPaceMs?: number;
   pollMs?: number;
   renewMs?: number;
 }
@@ -50,6 +54,8 @@ export class BroadcastWorker {
   private abort = new AbortController();
 
   private warnedForeignJob = false;
+
+  private readonly announcedJobIds = new Set<string>();
 
   private readonly now: () => number;
 
@@ -241,18 +247,13 @@ export class BroadcastWorker {
       return;
     }
 
+    if (job.status === 'cancelled') {
+      // A crash can leave a chat in flight; count it, so the cancelled job can finish
+      await store.skipInflight(job.id);
+    }
+
     if (job.status === 'running') {
-      const isSkipped = await store.skipInflight(job.id);
-      const processed = job.sent + job.blocked + job.failed + job.unknown;
-
-      if (isSkipped || processed > 0) {
-        await this.tell(job, 'updates-resumed', {
-          left: job.supergroupsLeft + job.privateLeft,
-          unknown: job.unknown + (isSkipped ? 1 : 0),
-        });
-      }
-
-      await this.send(job);
+      await this.continueRunning(job);
     }
 
     const after = await store.getJob();
@@ -260,6 +261,27 @@ export class BroadcastWorker {
     if (after && after.id === job.id && this.isFinished(after)) {
       await this.finish(after);
     }
+  }
+
+  /**
+   * Counts a chat left in flight, tells the creator once about a resume, and sends.
+   * @param job - The running job
+   */
+  private async continueRunning(job: BroadcastJob): Promise<void> {
+    const isSkipped = await this.options.store.skipInflight(job.id);
+    const processed = job.sent + job.blocked + job.failed + job.unknown;
+
+    // Once per job in this process: a later pass after a lost lease renewal is not a restart
+    if ((isSkipped || processed > 0) && !this.announcedJobIds.has(job.id)) {
+      this.announcedJobIds.add(job.id);
+
+      await this.tell(job, 'updates-resumed', {
+        left: job.supergroupsLeft + job.privateLeft,
+        unknown: job.unknown + (isSkipped ? 1 : 0),
+      });
+    }
+
+    await this.send(job);
   }
 
   /**
@@ -309,12 +331,10 @@ export class BroadcastWorker {
    * @returns True when the loop continues
    */
   private async pace(job: BroadcastJob, startedAt: number): Promise<boolean> {
-    if (job.mode === 'dry') {
-      return true;
-    }
+    const paceMs = job.mode === 'dry' ? (this.options.dryPaceMs ?? DRY_PACE_MS) : (this.options.paceMs ?? LIVE_PACE_MS);
 
     try {
-      await this.sleep(Math.max(0, (this.options.paceMs ?? LIVE_PACE_MS) - (this.now() - startedAt)));
+      await this.sleep(Math.max(0, paceMs - (this.now() - startedAt)));
 
       return true;
     } catch {

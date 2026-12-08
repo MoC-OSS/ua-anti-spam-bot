@@ -93,6 +93,18 @@ describe('UpdatesCommand', () => {
       expect(mockStartBroadcast).not.toHaveBeenCalled();
     });
 
+    it('should end the draft when a command comes instead of the text', async () => {
+      const context = createContext({ session: { step: 'confirmation' } });
+
+      context.msg = { text: '/updates_status', entities: [{ type: 'bot_command', offset: 0, length: 15 }] };
+
+      await command.confirmation()(context);
+
+      expect(mockCountTargets).not.toHaveBeenCalled();
+      expect(context.session.step).toBe('idle');
+      expect(context.reply).toHaveBeenCalledWith('updates-cancelled');
+    });
+
     it('should not count or show a menu outside the creator private chat', async () => {
       const context = createContext({ chatId: -500, chatType: 'supergroup', session: { step: 'confirmation' } });
 
