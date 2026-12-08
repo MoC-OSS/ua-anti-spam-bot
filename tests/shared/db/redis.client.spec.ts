@@ -34,6 +34,16 @@ const scanReplies = (...replies: string[][]) => {
   });
 };
 
+const uniqueIds = async (redisClient: typeof RedisClientModule) => {
+  const ids: string[] = [];
+
+  for await (const batch of redisClient.iterateUniqueChatRecords()) {
+    ids.push(...batch.map((record) => record.id));
+  }
+
+  return ids;
+};
+
 const collect = async (redisClient: typeof RedisClientModule) => {
   const batches: RedisClientModule.ChatRecordsBatch[] = [];
 
@@ -297,6 +307,39 @@ describe('redis.client', () => {
         const batches = await collect(redisClient);
 
         expect(batches[0].records).toEqual([{ id: '-5', payload: { chatType: 'group' } }]);
+      });
+    });
+  });
+
+  describe('iterateUniqueChatRecords', () => {
+    describe('positive cases', () => {
+      it('should yield a chat that SCAN returns twice only once, also within one reply', async () => {
+        scanReplies(['-100', '200', '200'], ['-100', '300'], []);
+
+        mockMGet
+          .mockResolvedValueOnce([
+            JSON.stringify({ chatSettings: {} }),
+            JSON.stringify({ chatSettings: {} }),
+            JSON.stringify({ chatSettings: {} }),
+          ])
+          .mockResolvedValueOnce([JSON.stringify({ chatSettings: {} }), JSON.stringify({ chatSettings: {} })]);
+
+        const batches: string[][] = [];
+
+        for await (const batch of redisClient.iterateUniqueChatRecords()) {
+          batches.push(batch.map((record) => record.id));
+        }
+
+        expect(batches).toEqual([['-100', '200'], ['300'], []]);
+      });
+
+      it('should forget seen chats between runs', async () => {
+        scanReplies(['-100']);
+        scanReplies(['-100']);
+        mockMGet.mockResolvedValue([JSON.stringify({ chatSettings: {} })]);
+
+        expect(await uniqueIds(redisClient)).toEqual(['-100']);
+        expect(await uniqueIds(redisClient)).toEqual(['-100']);
       });
     });
   });
