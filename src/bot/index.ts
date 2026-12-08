@@ -5,10 +5,14 @@
  */
 
 import { run } from '@grammyjs/runner';
-import { Bot } from 'grammy';
+import { Api, Bot } from 'grammy';
 
 import ms from 'ms';
 import type * as z from 'zod';
+
+import { sendBroadcastMessage } from '@services/broadcast/broadcast.sender';
+import { broadcastStore, setBroadcastWorker } from '@services/broadcast/broadcast.service';
+import { BroadcastWorker } from '@services/broadcast/broadcast.worker';
 
 import { environmentConfig } from '@shared/config';
 import { validateBotEnvironment } from '@shared/config/bot.schema';
@@ -26,6 +30,7 @@ import { version } from '../../package.json';
 import { getBot } from './bot';
 import { attachBotApiRoutes, startHealthCheckServer } from './bot-server';
 import { logsChat } from './creator';
+import { i18n } from './i18n';
 
 (async () => {
   try {
@@ -99,8 +104,26 @@ import { logsChat } from './creator';
       });
   }
 
+  // Sends the /updates broadcast outside the update handlers; its own Api keeps each send under the lease time
+  const broadcastApi = new Api(environmentConfig.BOT_TOKEN, { timeoutSeconds: 20 });
+
+  const broadcastWorker = new BroadcastWorker({
+    store: broadcastStore,
+    botId: bot.botInfo.id,
+    send: (chatId, text, entities, wait) => sendBroadcastMessage(broadcastApi, chatId, text, entities, wait),
+    notify: (chatId, text) => bot.api.sendMessage(chatId, text),
+    texts: (locale, key, parameters) => i18n.t(locale, key, parameters),
+  });
+
+  setBroadcastWorker(broadcastWorker);
+  broadcastWorker.start();
+
   // Enable graceful stop
-  const stopRunner = () => runner.isRunning() && runner.stop();
+  const stopRunner = () => {
+    broadcastWorker.stop().catch((error: unknown) => logger.error({ err: error }, 'Broadcast worker stop failed'));
+
+    return runner.isRunning() && runner.stop();
+  };
 
   const newMemoryUsage = process.memoryUsage();
 
