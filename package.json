@@ -7,7 +7,7 @@
   },
   "scripts": {
     "start:bot": "nodemon src/bot/index.ts",
-    "start:bot:prod": "node --import tsx src/bot/index.ts",
+    "start:bot:prod": "exec node --import tsx src/bot/index.ts",
     "start:userbot:prod": "tsx ./src/userbot/index.ts",
     "start:server": "nodemon ./src/server/index.ts",
     "start:server:prod": "tsx ./src/server/index.ts",

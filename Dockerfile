@@ -38,6 +38,6 @@ RUN set -eu; \
 
 USER node
 
-# Node runs as PID 1 and gets SIGTERM itself. Through npm and the tsx CLI, tsx kills a child whose event loop is
-# busy before the bot's shutdown handler runs. The backend task overrides this command.
+# Node gets SIGTERM itself: through the tsx CLI, tsx kills a busy child before the shutdown handler runs.
+# The ECS bot task overrides this with `npm run start:bot:prod`, whose script execs node, so npm signals node directly.
 CMD ["node", "--import", "tsx", "src/bot/index.ts"]
