@@ -37,6 +37,9 @@ export const getCreatorCommandsComposer = ({ commandSetter, rootMenu, tensorServ
 
   const commandMap = new Map<string, string>([
     ['updates', 'Global bot updates to all users'],
+    ['updates_status', 'Progress of the global updates broadcast'],
+    ['updates_cancel', 'Cancel the global updates broadcast'],
+    ['updates_resume', 'Resume a paused global updates broadcast'],
     ['disable', 'Global disable bot (only deleting strategic info)'],
     ['enable', 'Global enable bot (only deleting strategic info)'],
     ['leave', 'Leave bot from the chat'],
@@ -56,7 +59,6 @@ export const getCreatorCommandsComposer = ({ commandSetter, rootMenu, tensorServ
 
   /* Command Register */
   router.route('confirmation', updatesMiddleware.confirmation());
-  router.route('messageSending', updatesMiddleware.messageSending());
 
   composer.use(router);
   const rankMiddleware = new RankCommand(tensorService);
@@ -64,6 +66,9 @@ export const getCreatorCommandsComposer = ({ commandSetter, rootMenu, tensorServ
   /* Commands */
 
   composer.command('updates', updatesMiddleware.initialization());
+  composer.command('updates_status', (context) => updatesMiddleware.status(context));
+  composer.command('updates_cancel', (context) => updatesMiddleware.cancel(context));
+  composer.command('updates_resume', (context) => updatesMiddleware.resume(context));
 
   composer.command('disable', async (context) => {
     await redisService.setIsBotDeactivated(true);
