@@ -3,6 +3,8 @@ import type { Server } from 'node:http';
 import type { ShutdownDependencies, ShutdownResources } from '@bot/shutdown';
 import { buildShutdownSteps, createShutdown, SHUTDOWN_TIMEOUT_MS } from '@bot/shutdown';
 
+import { logger } from '@utils/logger.util';
+
 vi.mock('@utils/logger.util', () => ({ logger: { info: vi.fn(), error: vi.fn() } }));
 
 describe('createShutdown', () => {
@@ -36,6 +38,8 @@ describe('createShutdown', () => {
     await done;
 
     expect(calls).toEqual(['runner', 'worker', 'server', 'redis', 'exit 0']);
+    expect(logger.info).toHaveBeenCalledWith('Shutdown step "runner"...');
+    expect(logger.info).toHaveBeenCalledWith('Shutdown step "redis"...');
   });
 
   it('should run the next steps after a failed step', async () => {
