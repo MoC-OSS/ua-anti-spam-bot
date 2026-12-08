@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { Menu } from '@grammyjs/menu';
 
@@ -74,8 +74,8 @@ export class UpdatesCommand {
 
     context.session.updatesText = userInput;
     context.session.textEntities = textEntities ?? undefined;
-    // Buttons carry the draft id, so a menu of an older draft starts nothing
-    context.session.updatesDraftId = randomUUID();
+    // Buttons carry the draft id, so a menu of an older draft starts nothing; short, because callback data has 64 bytes
+    context.session.updatesDraftId = randomBytes(6).toString('hex');
     context.session.step = 'messageSending';
     await context.replyWithChatAction('typing');
 
@@ -94,7 +94,7 @@ export class UpdatesCommand {
         (context: GrammyMenuContext) => this.messageSendingStep(context, action),
       ] as const;
 
-    this.menu = new Menu<GrammyMenuContext>('approveUpdatesMenu', { onMenuOutdated: false })
+    this.menu = new Menu<GrammyMenuContext>('updatesMenu', { onMenuOutdated: false })
       .text(...button('updates-button-live', 'live'))
       .row()
       .text(...button('updates-button-test', 'test'))
