@@ -5,14 +5,14 @@ import { UpdatesCommand } from '@bot/commands/private/updates.command';
 // ---------------------------------------------------------------------------
 
 const {
-  mockGetChatSessions,
+  mockIterateUniqueChatRecords,
   mockGetSuccessfulMessage,
   mockGetUpdateMessage,
   mockGetUpdatesMessage,
   mockHandleError,
   mockBottleneckConstructor,
 } = vi.hoisted(() => ({
-  mockGetChatSessions: vi.fn(),
+  mockIterateUniqueChatRecords: vi.fn(),
   mockGetSuccessfulMessage: vi.fn(),
   mockGetUpdateMessage: vi.fn(),
   mockGetUpdatesMessage: vi.fn(),
@@ -53,11 +53,19 @@ function createBottleneckInstance() {
   };
 }
 
-vi.mock('@services/redis.service', () => ({
-  redisService: {
-    getChatSessions: mockGetChatSessions,
-  },
+vi.mock('@db/redis.client', () => ({
+  iterateUniqueChatRecords: mockIterateUniqueChatRecords,
 }));
+
+/**
+ * Makes the batched read yield the given batches.
+ * @param batches - The chat session batches in scan order
+ */
+function chatBatches(...batches: unknown[][]) {
+  mockIterateUniqueChatRecords.mockImplementation(async function* scan() {
+    yield* batches;
+  });
+}
 
 vi.mock('@utils/logger.util', () => ({ logger: { info: vi.fn(), error: vi.fn() } }));
 
@@ -105,7 +113,7 @@ describe('UpdatesCommand', () => {
 
     // Re-apply default implementations after resetAllMocks() clears them.
     mockBottleneckConstructor.mockImplementation(createBottleneckInstance);
-    mockGetChatSessions.mockResolvedValue([]);
+    chatBatches([]);
     mockGetSuccessfulMessage.mockReturnValue('success');
     mockGetUpdateMessage.mockReturnValue('update message');
     mockGetUpdatesMessage.mockReturnValue('updates message');
@@ -221,14 +229,13 @@ describe('UpdatesCommand', () => {
           { id: '4', payload: { chatType: 'supergroup', botRemoved: true } }, // filtered out
         ];
 
-        mockGetChatSessions.mockResolvedValue(sessions);
+        chatBatches(sessions.slice(0, 2), sessions.slice(2));
 
         const context = createMockContext();
 
         await command.middleware(context);
 
-        // The second reply argument includes the count string
-        expect(context.reply).toHaveBeenCalledWith(expect.stringContaining('updates-total-chats'));
+        expect(context.reply).toHaveBeenCalledWith('updates-confirmation\nupdates-total-chats:{"count":2}');
       });
 
       it('should reply with the user input text via the menu', async () => {
@@ -269,13 +276,13 @@ describe('UpdatesCommand', () => {
     });
 
     describe('approve path', () => {
-      it('should call getChatSessions and set step to idle', async () => {
+      it('should read the chats once and set step to idle', async () => {
         const sessions = [
           { id: '1', payload: { chatType: 'supergroup', botRemoved: false } },
           { id: '2', payload: { chatType: 'private', botRemoved: false } },
         ];
 
-        mockGetChatSessions.mockResolvedValue(sessions);
+        chatBatches(sessions);
 
         const handler = command.messageSending();
 
@@ -286,7 +293,7 @@ describe('UpdatesCommand', () => {
 
         await handler(context);
 
-        expect(mockGetChatSessions).toHaveBeenCalledOnce();
+        expect(mockIterateUniqueChatRecords).toHaveBeenCalledOnce();
         expect(context.session.step).toBe('idle');
       });
 
@@ -298,7 +305,7 @@ describe('UpdatesCommand', () => {
           { id: '40', payload: { chatType: 'supergroup', botRemoved: true } }, // filtered
         ];
 
-        mockGetChatSessions.mockResolvedValue(sessions);
+        chatBatches(sessions);
 
         const handler = command.messageSending();
 
@@ -313,6 +320,26 @@ describe('UpdatesCommand', () => {
         expect(context.api.sendMessage).toHaveBeenCalledWith('10', 'hello', { entities: undefined });
         expect(context.api.sendMessage).toHaveBeenCalledWith('20', 'hello', { entities: undefined });
       });
+
+      it('should send to all supergroups before private chats, in scan order', async () => {
+        chatBatches(
+          [
+            { id: '1', payload: { chatType: 'private', botRemoved: false } },
+            { id: '2', payload: { chatType: 'supergroup', botRemoved: false } },
+          ],
+          [
+            { id: '3', payload: { chatType: 'private', botRemoved: false } },
+            { id: '4', payload: { chatType: 'supergroup', botRemoved: false } },
+          ],
+        );
+
+        const handler = command.messageSending();
+        const context = { ...createMockContext({ updatesText: 'hi', textEntities: undefined }), match: 'approve' };
+
+        await handler(context);
+
+        expect(context.api.sendMessage.mock.calls.map((call: unknown[]) => call[0])).toEqual(['2', '4', '1', '3']);
+      });
     });
   });
 
@@ -322,21 +349,16 @@ describe('UpdatesCommand', () => {
 
   describe('bulkSending', () => {
     describe('positive cases', () => {
-      it('should resolve with an empty session list', async () => {
+      it('should resolve with an empty chat list', async () => {
         const context = createMockContext({ updatesText: 'hi', textEntities: undefined });
 
         await expect(command.bulkSending(context, [], 'supergroup')).resolves.toBeUndefined();
       });
 
-      it('should call sendMessage for each session', async () => {
-        const sessions = [
-          { id: '100', payload: {} },
-          { id: '200', payload: {} },
-        ];
-
+      it('should call sendMessage for each chat id', async () => {
         const context = createMockContext({ updatesText: 'broadcast', textEntities: undefined });
 
-        await command.bulkSending(context, sessions as any, 'supergroup');
+        await command.bulkSending(context, ['100', '200'], 'supergroup');
 
         expect(context.api.sendMessage).toHaveBeenCalledTimes(2);
         expect(context.api.sendMessage).toHaveBeenCalledWith('100', 'broadcast', { entities: undefined });
@@ -344,29 +366,26 @@ describe('UpdatesCommand', () => {
       });
 
       it('should use empty string when updatesText is undefined', async () => {
-        const sessions = [{ id: '300', payload: {} }];
         const context = createMockContext({ updatesText: undefined, textEntities: undefined });
 
-        await command.bulkSending(context, sessions as any, 'private');
+        await command.bulkSending(context, ['300'], 'private');
 
         expect(context.api.sendMessage).toHaveBeenCalledWith('300', '', { entities: undefined });
       });
 
       it('should pass entities when textEntities is defined', async () => {
         const entities = [{ type: 'bold', offset: 0, length: 4 }];
-        const sessions = [{ id: '400', payload: {} }];
         const context = createMockContext({ updatesText: 'bold text', textEntities: entities });
 
-        await command.bulkSending(context, sessions as any, 'supergroup');
+        await command.bulkSending(context, ['400'], 'supergroup');
 
         expect(context.api.sendMessage).toHaveBeenCalledWith('400', 'bold text', { entities });
       });
 
       it('should reply with the success message after sending', async () => {
-        const sessions = [{ id: '500', payload: {} }];
         const context = createMockContext({ updatesText: 'done', textEntities: undefined });
 
-        await command.bulkSending(context, sessions as any, 'supergroup');
+        await command.bulkSending(context, ['500'], 'supergroup');
 
         expect(context.reply).toHaveBeenCalledWith('success');
       });
