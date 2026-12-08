@@ -22,7 +22,7 @@ vi.mock('@shared/config', async (importOriginal) => {
   return {
     ...actual,
     environmentConfig: new Proxy(actual.environmentConfig, {
-      get: (target, key: string) => (key in mockConfig ? mockConfig[key] : target[key]),
+      get: (target, key: string) => Reflect.get(key in mockConfig ? mockConfig : target, key) as unknown,
     }),
   };
 });
