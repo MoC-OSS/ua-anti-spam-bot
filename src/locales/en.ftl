@@ -350,6 +350,26 @@ updates-progress-success = Successful { $success } messages.
 updates-done = Mailing complete!
 updates-done-count = Sent { $success }/{ $total } messages.
 updates-declined = Sorry, you don't have permission for this command.😞
+updates-button-live = Send to all ✅
+updates-button-test = Test: me and the logs chat 🧪
+updates-button-dry = Dry run 🔍
+updates-button-live-yes = Yes, send to all { $count } chats
+updates-button-live-no = No, cancel ⛔️
+updates-live-question = This sends the message to all { $count } chats. Send it?
+updates-started = Broadcast started ({ $mode }): { $total } chats. /updates_status shows the progress, /updates_cancel stops it.
+updates-already-running = A broadcast already runs or finishes. Check /updates_status.
+updates-prepare-failed = The broadcast could not start. Nothing was sent.
+updates-resumed = The broadcast continues after a restart. Chats left: { $left }. Unknown delivery after crashes: { $unknown }.
+updates-paused-stale = The broadcast stopped at { $since } and is paused. Sent: { $sent }, chats left: { $left }. /updates_resume continues it, /updates_cancel stops it.
+updates-summary = Broadcast finished ({ $mode }, { $status }) in { $minutes } min.
+    Total: { $total }, sent: { $sent }, blocked: { $blocked }, failed: { $failed }, unknown: { $unknown }.
+    A live run to these chats takes about { $liveMinutes } min.
+updates-no-job = There is no broadcast.
+updates-status = Broadcast ({ $mode }, { $status }) started at { $startedAt }.
+    Total: { $total }, sent: { $sent }, blocked: { $blocked }, failed: { $failed }, unknown: { $unknown }, left: { $left }.
+updates-cancel-requested = The broadcast stops after the current message. A summary follows.
+updates-resume-requested = The broadcast continues.
+updates-not-paused = There is no paused broadcast.
 
 # ------------------------------------------------------------
 # Save to sheet (swindlers training)

@@ -33,6 +33,7 @@ export interface UpdatesSessionData {
   step: string;
   updatesText: string;
   textEntities: MessageEntity[];
+  updatesTargetCount: number;
 }
 
 export type RoleMode = 'user';

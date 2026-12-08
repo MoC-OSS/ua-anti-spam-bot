@@ -1,53 +1,55 @@
 import { Menu } from '@grammyjs/menu';
 
-import Bottleneck from 'bottleneck';
+import { creatorId, logsChat } from '@bot/creator';
 
-import { iterateUniqueChatRecords } from '@db/redis.client';
+import { getUpdatesMessage } from '@message';
 
-import { getSuccessfulMessage, getUpdateMessage, getUpdatesMessage } from '@message';
+import type { StartBroadcastResult } from '@services/broadcast/broadcast.service';
+import { broadcastStore, countBroadcastTargets, startBroadcast, wakeBroadcastWorker } from '@services/broadcast/broadcast.service';
+import type { BroadcastMode } from '@services/broadcast/broadcast.store';
+
+import { environmentConfig } from '@shared/config';
 
 import type { GrammyContext, GrammyMenuContext } from '@app-types/context';
-import type { ChatSession } from '@app-types/session';
 
 import { handleError } from '@utils/error-handler.util';
 
 /**
- * Tells whether an update goes to this chat: a private chat or a supergroup that still has the bot.
- * @param session - The chat session
- * @returns True when the chat receives updates
+ * Tells whether the update comes from the creator's private chat, the only place where a broadcast starts.
+ * @param context - Grammy bot context
+ * @returns True in the creator's private chat
  */
-function isUpdateTarget(session: ChatSession): boolean {
-  return (session.payload.chatType === 'private' || session.payload.chatType === 'supergroup') && !session.payload.botRemoved;
+export function isCreatorPrivateChat(context: GrammyContext): boolean {
+  return context.chat?.type === 'private' && context.chat.id === creatorId && context.from?.id === creatorId;
 }
 
-interface CollectUpdateTargetsReturn {
-  supergroupIds: string[];
-  privateIds: string[];
+export interface GetTestTargetsReturn {
+  supergroup: string[];
+  private: string[];
 }
 
 /**
- * Collects the ids of the chats that receive updates, supergroups and private chats apart, in scan order.
- * @returns The supergroup ids and the private chat ids
+ * Chats of a test run: the creator's private chat and, on production with the logs chat on, the logs chat.
+ * @returns The test targets per queue
  */
-async function collectUpdateTargets(): Promise<CollectUpdateTargetsReturn> {
-  const supergroupIds: string[] = [];
-  const privateIds: string[] = [];
+export function getTestTargets(): GetTestTargetsReturn {
+  const hasLogsChat = environmentConfig.ENV === 'production' && !environmentConfig.DISABLE_LOGS_CHAT;
 
-  for await (const batch of iterateUniqueChatRecords()) {
-    batch
-      .filter((session) => isUpdateTarget(session))
-      .forEach((session) => {
-        (session.payload.chatType === 'supergroup' ? supergroupIds : privateIds).push(session.id);
-      });
-  }
-
-  return { supergroupIds, privateIds };
+  return { supergroup: hasLogsChat ? [String(logsChat)] : [], private: [String(creatorId)] };
 }
 
 export class UpdatesCommand {
   private menu: Menu<GrammyMenuContext> | undefined;
 
+  private liveMenu: Menu<GrammyMenuContext> | undefined;
+
   public async middleware(context: GrammyContext) {
+    if (!isCreatorPrivateChat(context)) {
+      context.session.step = 'idle';
+
+      return;
+    }
+
     const userInput = context.msg?.text;
     const textEntities = context.msg?.entities;
 
@@ -55,11 +57,10 @@ export class UpdatesCommand {
     context.session.textEntities = textEntities ?? undefined;
     context.session.step = 'messageSending';
     await context.replyWithChatAction('typing');
-    let count = 0;
 
-    for await (const batch of iterateUniqueChatRecords()) {
-      count += batch.filter((session) => isUpdateTarget(session)).length;
-    }
+    const count = await countBroadcastTargets();
+
+    context.session.updatesTargetCount = count;
 
     await context.reply(`${context.t('updates-confirmation')}\n${context.t('updates-total-chats', { count })}`);
     await context.reply(userInput || '', { entities: textEntities ?? undefined, reply_markup: this.menu });
@@ -67,9 +68,37 @@ export class UpdatesCommand {
 
   initMenu() {
     this.menu = new Menu<GrammyMenuContext>('approveUpdatesMenu')
-      .text({ text: 'Підтвердити ✅', payload: 'approve' })
+      .text(
+        (context) => context.t('updates-button-live'),
+        (context) => this.messageSendingStep(context, 'live'),
+      )
       .row()
-      .text({ text: 'Відмінити ⛔️', payload: 'cancel' });
+      .text(
+        (context) => context.t('updates-button-test'),
+        (context) => this.messageSendingStep(context, 'test'),
+      )
+      .text(
+        (context) => context.t('updates-button-dry'),
+        (context) => this.messageSendingStep(context, 'dry'),
+      )
+      .row()
+      .text(
+        (context) => context.t('updates-button-cancel'),
+        (context) => this.messageSendingStep(context, 'cancel'),
+      );
+
+    this.liveMenu = new Menu<GrammyMenuContext>('updatesLiveMenu')
+      .text(
+        (context) => context.t('updates-button-live-yes', { count: context.session.updatesTargetCount ?? 0 }),
+        (context) => this.messageSendingStep(context, 'live-yes'),
+      )
+      .row()
+      .text(
+        (context) => context.t('updates-button-live-no'),
+        (context) => this.messageSendingStep(context, 'cancel'),
+      );
+
+    this.menu.register(this.liveMenu);
 
     return this.menu;
   }
@@ -77,6 +106,10 @@ export class UpdatesCommand {
   initialization() {
     // eslint-disable-next-line unicorn/consistent-function-scoping
     return async (context: GrammyContext) => {
+      if (!isCreatorPrivateChat(context)) {
+        return;
+      }
+
       context.session.step = 'confirmation';
       await context.reply(getUpdatesMessage(context), { parse_mode: 'HTML' });
     };
@@ -86,73 +119,178 @@ export class UpdatesCommand {
     return this.middleware.bind(this);
   }
 
-  messageSending() {
-    // eslint-disable-next-line unicorn/consistent-function-scoping
-    return async (context: GrammyContext) => {
-      context.session.step = 'idle';
-      const payload = context.match;
+  /**
+   * Handles a button of the confirmation menus.
+   * @param context - Grammy bot context
+   * @param action - The pressed button
+   */
+  async messageSendingStep(context: GrammyContext, action: 'cancel' | 'dry' | 'live' | 'live-yes' | 'test') {
+    const { step } = context.session;
 
-      if (payload === 'approve') {
-        const { supergroupIds, privateIds } = await collectUpdateTargets();
+    const expectedSteps = { 'live-yes': ['liveConfirmation'], cancel: ['messageSending', 'liveConfirmation'] }[action as string] ?? [
+      'messageSending',
+    ];
 
-        await this.bulkSending(context, supergroupIds, 'supergroup');
-        await this.bulkSending(context, privateIds, 'private');
-      } else {
-        await context.reply(context.t('updates-cancelled'));
-      }
-    };
+    // An old menu, a second press or another chat starts nothing
+    if (!isCreatorPrivateChat(context) || !expectedSteps.includes(step ?? '') || !context.session.updatesText) {
+      return;
+    }
+
+    if (action === 'cancel') {
+      this.resetSession(context);
+      await context.reply(context.t('updates-cancelled'));
+
+      return;
+    }
+
+    if (action === 'live') {
+      context.session.step = 'liveConfirmation';
+
+      await context.reply(context.t('updates-live-question', { count: context.session.updatesTargetCount ?? 0 }), {
+        reply_markup: this.liveMenu,
+      });
+
+      return;
+    }
+
+    const mode: BroadcastMode = action === 'live-yes' ? 'live' : action;
+    const text = context.session.updatesText;
+    const entities = context.session.textEntities ?? [];
+
+    this.resetSession(context);
+
+    const result = await startBroadcast({
+      botId: context.me.id,
+      mode,
+      creatorChatId: creatorId,
+      locale: await this.getLocale(context),
+      text,
+      entities,
+      testTargets: getTestTargets(),
+    });
+
+    await this.replyToStart(context, result, mode);
   }
 
   /**
-   * Sends a message to all given chats with rate limiting and progress tracking.
-   * @param context - Grammy bot context.
-   * @param chatIds - The ids of the chats to send the message to.
-   * @param type - The chat type label used in progress messages (e.g. 'supergroup').
-   * @returns A Promise that resolves when all messages have been processed.
+   * Handles `/updates_status`.
+   * @param context - Grammy bot context
    */
-  bulkSending(context: GrammyContext, chatIds: string[], type: string) {
-    return new Promise<void>((resolve) => {
-      const limiter = new Bottleneck({
-        maxConcurrent: 1,
-        minTime: 2000,
-      });
+  async status(context: GrammyContext) {
+    if (!isCreatorPrivateChat(context)) {
+      return;
+    }
 
-      const updatesMessage = context.session.updatesText;
-      const updatesMessageEntities = context.session.textEntities;
+    const job = await broadcastStore.getJob();
 
-      const totalCount = chatIds.length;
-      const chunkSize = Math.ceil(totalCount / 10);
-      let finishedCount = 0;
-      let successCount = 0;
+    if (!job || job.botId !== context.me.id) {
+      await context.reply(context.t('updates-no-job'));
 
-      chatIds.forEach((chatId) => {
-        limiter
-          .schedule(() =>
-            context.api
-              .sendMessage(chatId, updatesMessage || '', { entities: updatesMessageEntities ?? undefined })
-              // eslint-disable-next-line sonarjs/no-nested-functions
-              .then(() => {
-                successCount += 1;
-              })
-              .catch(handleError)
-              // eslint-disable-next-line sonarjs/no-nested-functions
-              .finally(() => {
-                finishedCount += 1;
-              }),
-          )
-          .catch(handleError);
-      });
+      return;
+    }
 
-      limiter.on('done', () => {
-        if (finishedCount % chunkSize === 0) {
-          context.reply(getUpdateMessage(context, { totalCount, successCount, finishedCount, type })).catch(handleError);
-        }
-      });
+    await context.reply(
+      context.t('updates-status', {
+        mode: job.mode,
+        status: job.status,
+        total: job.total,
+        sent: job.sent,
+        blocked: job.blocked,
+        failed: job.failed,
+        unknown: job.unknown,
+        left: job.supergroupsLeft + job.privateLeft,
+        startedAt: new Date(job.startedAt).toISOString(),
+      }),
+    );
+  }
 
-      limiter.on('empty', () => {
-        context.reply(getSuccessfulMessage(context, { totalCount, successCount })).catch(handleError);
-        resolve();
-      });
-    });
+  /**
+   * Handles `/updates_cancel`.
+   * @param context - Grammy bot context
+   */
+  async cancel(context: GrammyContext) {
+    if (!isCreatorPrivateChat(context)) {
+      return;
+    }
+
+    const job = await broadcastStore.getJob();
+
+    if (!job || !(await broadcastStore.cancel(job.id, context.me.id))) {
+      await context.reply(context.t('updates-no-job'));
+
+      return;
+    }
+
+    await context.reply(context.t('updates-cancel-requested'));
+    wakeBroadcastWorker();
+  }
+
+  /**
+   * Handles `/updates_resume`.
+   * @param context - Grammy bot context
+   */
+  async resume(context: GrammyContext) {
+    if (!isCreatorPrivateChat(context)) {
+      return;
+    }
+
+    const job = await broadcastStore.getJob();
+
+    if (!job || !(await broadcastStore.resume(job.id, context.me.id, Date.now()))) {
+      await context.reply(context.t('updates-not-paused'));
+
+      return;
+    }
+
+    await context.reply(context.t('updates-resume-requested'));
+    wakeBroadcastWorker();
+  }
+
+  /**
+   * Clears the broadcast draft, so the menus start nothing again.
+   * @param context - Grammy bot context
+   */
+  private resetSession(context: GrammyContext) {
+    context.session.step = 'idle';
+    context.session.updatesText = undefined;
+    context.session.textEntities = undefined;
+    context.session.updatesTargetCount = undefined;
+  }
+
+  /**
+   * Reads the creator's locale for the worker's messages.
+   * @param context - Grammy bot context
+   * @returns The locale
+   */
+  private async getLocale(context: GrammyContext): Promise<string> {
+    try {
+      return (await context.i18n.getLocale()) || 'uk';
+    } catch {
+      return 'uk';
+    }
+  }
+
+  /**
+   * Replies with the result of a start.
+   * @param context - Grammy bot context
+   * @param result - The start result
+   * @param mode - The mode
+   */
+  private async replyToStart(context: GrammyContext, result: StartBroadcastResult, mode: BroadcastMode) {
+    if (result.result === 'started') {
+      await context.reply(context.t('updates-started', { mode, total: result.total }));
+      wakeBroadcastWorker();
+
+      return;
+    }
+
+    if (result.result === 'busy') {
+      await context.reply(context.t('updates-already-running'));
+
+      return;
+    }
+
+    handleError(result.error, 'UPDATES');
+    await context.reply(context.t('updates-prepare-failed'));
   }
 }
