@@ -57,6 +57,8 @@ const botVariablesSchema = z.object({
 const serverVariablesSchema = z.object({
   PORT: z.coerce.number().default(3000),
   HOST: z.string().trim().default('localhost'),
+  /** Protocol the bot uses to call the ML server at HOST:PORT; the server does not read it */
+  BACKEND_PROTOCOL: z.enum(['http', 'https']).default('http'),
   USE_SERVER: booleanStringSchema.default(true),
 });
 

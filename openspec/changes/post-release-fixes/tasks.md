@@ -8,9 +8,9 @@
 
 ## 2. Backend address
 
-- [ ] 2.1 Add `BACKEND_PROTOCOL` (`http` | `https`, default `http`) to `src/shared/config/env.schema.ts` and document it in `.env.template`; verify `tests/shared/config/env.schema.spec.ts` checks the default and rejects another value
-- [ ] 2.2 Add `getBackendUrl` in `src/shared/config/backend-url.ts` and verify `tests/shared/config/backend-url.spec.ts` checks the default `http://localhost:3000` and the `https` address
-- [ ] 2.3 Use the helper in `message.handler.ts`, `nsfw-filter.composer.ts`, `delete-swindlers.middleware.ts` and `parse-video-frames.middleware.ts`, and verify no `http://${environmentConfig.HOST}` is left in `src/`
+- [x] 2.1 Add `BACKEND_PROTOCOL` (`http` | `https`, default `http`) to `src/shared/config/env.schema.ts` and document it in `.env.template`; verify `tests/shared/config/env.schema.spec.ts` checks the default and rejects another value
+- [x] 2.2 Add `getBackendUrl` in `src/shared/config/backend-url.ts` and verify `tests/shared/config/backend-url.spec.ts` checks the default `http://localhost:3000` and the `https` address
+- [x] 2.3 Use the helper in `message.handler.ts`, `nsfw-filter.composer.ts`, `delete-swindlers.middleware.ts` and `parse-video-frames.middleware.ts`, and verify no `http://${environmentConfig.HOST}` is left in `src/`
 
 ## 3. Broadcast texts
 

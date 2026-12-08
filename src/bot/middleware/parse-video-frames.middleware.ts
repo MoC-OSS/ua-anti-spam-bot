@@ -2,6 +2,7 @@ import axios from 'axios';
 import FormData from 'form-data';
 
 import { environmentConfig } from '@shared/config';
+import { getBackendUrl } from '@shared/config/backend-url';
 
 import type { GrammyMiddleware } from '@app-types/context';
 import type { ParseVideoSuccessResponseBody } from '@app-types/express';
@@ -13,7 +14,7 @@ import { videoUtility } from '@utils/video.util';
 
 import { videoService } from '@video/video.service';
 
-const host = `http://${environmentConfig.HOST}:${environmentConfig.PORT}`;
+const host = getBackendUrl(environmentConfig);
 
 /**
  * Parse video frames and saves into `context.state.photo.fileFrames`
