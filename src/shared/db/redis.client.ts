@@ -205,6 +205,28 @@ export async function* iterateChatRecords(count = CHAT_SCAN_COUNT): AsyncGenerat
   }
 }
 
+/**
+ * Yields chat sessions batch by batch, each chat at most once per run, because SCAN can return a key twice.
+ * @yields {ChatSession[]} The chat sessions of one SCAN reply that this run has not yielded yet
+ */
+export async function* iterateUniqueChatRecords(): AsyncGenerator<ChatSession[]> {
+  const seenIds = new Set<string>();
+
+  for await (const { records } of iterateChatRecords()) {
+    const unique = records.filter((record) => {
+      if (seenIds.has(record.id)) {
+        return false;
+      }
+
+      seenIds.add(record.id);
+
+      return true;
+    });
+
+    yield unique;
+  }
+}
+
 let chatRecordsInFlight: Promise<ChatSession[]> | null = null;
 
 /**
@@ -212,13 +234,13 @@ let chatRecordsInFlight: Promise<ChatSession[]> | null = null;
  * @returns The chat sessions
  */
 async function collectChatRecords(): Promise<ChatSession[]> {
-  const records = new Map<string, ChatSession>();
+  const records: ChatSession[] = [];
 
-  for await (const batch of iterateChatRecords()) {
-    batch.records.forEach((record) => records.set(record.id, record));
+  for await (const batch of iterateUniqueChatRecords()) {
+    records.push(...batch);
   }
 
-  return [...records.values()];
+  return records;
 }
 
 /**

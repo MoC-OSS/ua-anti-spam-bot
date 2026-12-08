@@ -43,7 +43,7 @@ services:
 
   redis:
     container_name: "uaasb_redis"
-    image: 'redis:6.0-alpine'
+    image: 'redis:7-alpine'
     ports:
       - '6379:6379'
 
