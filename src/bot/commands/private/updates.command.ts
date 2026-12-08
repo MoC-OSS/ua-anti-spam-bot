@@ -40,6 +40,14 @@ export function getTestTargets(): GetTestTargetsReturn {
   return { supergroup: hasLogsChat ? [String(logsChat)] : [], private: [String(creatorId)] };
 }
 
+/**
+ * The label key of the test button, so the label names the real test targets.
+ * @returns The key for "me and the logs chat" or for "only me"
+ */
+export function getTestButtonKey(): 'updates-button-test' | 'updates-button-test-me' {
+  return getTestTargets().supergroup.length > 0 ? 'updates-button-test' : 'updates-button-test-me';
+}
+
 type UpdatesAction = 'cancel' | 'dry' | 'live' | 'live-yes' | 'test';
 
 /**
@@ -97,7 +105,9 @@ export class UpdatesCommand {
     this.menu = new Menu<GrammyMenuContext>('updatesMenu', { onMenuOutdated: false })
       .text(...button('updates-button-live', 'live'))
       .row()
-      .text(...button('updates-button-test', 'test'))
+      .text({ text: (context) => context.t(getTestButtonKey()), payload: draftPayload }, (context) =>
+        this.messageSendingStep(context, 'test'),
+      )
       .text(...button('updates-button-dry', 'dry'))
       .row()
       .text(...button('updates-button-cancel', 'cancel'));

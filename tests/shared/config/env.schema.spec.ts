@@ -11,6 +11,7 @@ describe('environmentSchema', () => {
       expect(result.PORT).toBe(3000);
       expect(result.BOT_PORT).toBe(3010);
       expect(result.HOST).toBe('localhost');
+      expect(result.BACKEND_PROTOCOL).toBe('http');
       expect(result.REDIS_URL).toBe('redis://localhost:6379');
     });
 
@@ -27,6 +28,19 @@ describe('environmentSchema', () => {
 
       expect(result.PORT).toBe(8080);
       expect(result.TENSOR_RANK).toBe(0.85);
+    });
+
+    it('should parse BACKEND_PROTOCOL https', () => {
+      expect(environmentSchema.parse({ BACKEND_PROTOCOL: 'https' }).BACKEND_PROTOCOL).toBe('https');
+    });
+
+    it('should lower-case BACKEND_PROTOCOL', () => {
+      expect(environmentSchema.parse({ BACKEND_PROTOCOL: ' HTTPS ' }).BACKEND_PROTOCOL).toBe('https');
+    });
+
+    it('should treat a blank BACKEND_PROTOCOL as unset', () => {
+      expect(environmentSchema.parse({ BACKEND_PROTOCOL: '' }).BACKEND_PROTOCOL).toBe('http');
+      expect(environmentSchema.parse({ BACKEND_PROTOCOL: '  ' }).BACKEND_PROTOCOL).toBe('http');
     });
 
     it('should parse ENV enum values', () => {
@@ -56,6 +70,12 @@ describe('environmentSchema', () => {
   describe('negative cases', () => {
     it('should reject invalid ENV values', () => {
       const result = environmentSchema.safeParse({ ENV: 'staging' });
+
+      expect(result.success).toBe(false);
+    });
+
+    it('should reject invalid BACKEND_PROTOCOL values', () => {
+      const result = environmentSchema.safeParse({ BACKEND_PROTOCOL: 'ftp' });
 
       expect(result.success).toBe(false);
     });

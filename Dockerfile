@@ -38,4 +38,6 @@ RUN set -eu; \
 
 USER node
 
-CMD ["npm", "run", "start:bot:prod"]
+# Node gets SIGTERM itself: through the tsx CLI, tsx kills a busy child before the shutdown handler runs.
+# The ECS bot task overrides this with `npm run start:bot:prod`, whose script execs node, so npm signals node directly.
+CMD ["node", "--import", "tsx", "src/bot/index.ts"]

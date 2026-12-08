@@ -10,6 +10,7 @@ import { LOGS_CHAT_THREAD_IDS } from '@const/logs.const';
 import { getDeleteNsfwMessage, nsfwLogsStartMessage } from '@message';
 
 import { environmentConfig } from '@shared/config';
+import { getBackendUrl } from '@shared/config/backend-url';
 
 import type { GrammyContext } from '@app-types/context';
 import { ImageType } from '@app-types/image';
@@ -20,7 +21,7 @@ import { handleError } from '@utils/error-handler.util';
 import { getUserData } from '@utils/generic.util';
 import { telegramUtility } from '@utils/util-instances.util';
 
-const host = `http://${environmentConfig.HOST}:${environmentConfig.PORT}`;
+const host = getBackendUrl(environmentConfig);
 
 /**
  * Save message into logs to review it and track logic

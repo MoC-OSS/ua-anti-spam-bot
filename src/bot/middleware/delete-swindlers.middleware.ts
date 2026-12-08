@@ -14,6 +14,7 @@ import { getSwindlersWarningMessage } from '@message/swindlers.message';
 import type { SwindlersDetectService } from '@services/swindlers-detect.service';
 
 import { environmentConfig } from '@shared/config';
+import { getBackendUrl } from '@shared/config/backend-url';
 
 import type { GrammyContext, GrammyMiddleware } from '@app-types/context';
 import type { SwindlerResponseBody } from '@app-types/express';
@@ -25,7 +26,7 @@ import { handleError } from '@utils/error-handler.util';
 import { revealHiddenUrls } from '@utils/reveal-hidden-urls.util';
 import { telegramUtility } from '@utils/util-instances.util';
 
-const host = `http://${environmentConfig.HOST}:${environmentConfig.PORT}`;
+const host = getBackendUrl(environmentConfig);
 
 const SWINDLER_SETTINGS = {
   WARNING_DELAY: 86_400_000 * 3,

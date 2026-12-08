@@ -10,6 +10,9 @@ import { Api, Bot } from 'grammy';
 import ms from 'ms';
 import type * as z from 'zod';
 
+import * as redisClient from '@db/redis.client';
+
+import { alarmService } from '@services/alarm.service';
 import { sendBroadcastMessage } from '@services/broadcast/broadcast.sender';
 import { broadcastStore, setBroadcastWorker } from '@services/broadcast/broadcast.service';
 import { BroadcastWorker } from '@services/broadcast/broadcast.worker';
@@ -31,6 +34,8 @@ import { getBot } from './bot';
 import { attachBotApiRoutes, startHealthCheckServer } from './bot-server';
 import { logsChat } from './creator';
 import { i18n } from './i18n';
+import type { ShutdownResources } from './shutdown';
+import { buildShutdownSteps, createShutdown } from './shutdown';
 
 (async () => {
   try {
@@ -41,6 +46,27 @@ import { i18n } from './i18n';
     process.exit(1);
   }
 
+  // Registered before the async startup, so a stop during model loading also exits cleanly
+  const resources: ShutdownResources = {};
+
+  // Open timers and the NSFW worker thread keep the event loop alive, so the shutdown ends with an explicit exit
+  const shutdown = createShutdown({
+    steps: buildShutdownSteps({
+      resources,
+      isAlarmEnabled: !environmentConfig.DISABLE_ALARM_API,
+      disableAlarm: () => alarmService.disable('shutdown'),
+      redis: redisClient.client,
+    }),
+  });
+
+  process.on('SIGINT', (signal) => {
+    shutdown(signal).catch(() => {});
+  });
+
+  process.on('SIGTERM', (signal) => {
+    shutdown(signal).catch(() => {});
+  });
+
   /**
    * Tensorflow.js offers two flags, enableProdMode and enableDebugMode.
    * If you're going to use any TF model in production, be sure to enable prod mode before loading models.
@@ -50,7 +76,9 @@ import { i18n } from './i18n';
   }
 
   // Start health-check server immediately so ALB probes pass during model loading.
-  const healthApp = startHealthCheckServer();
+  const { app: healthApp, server: healthServer } = startHealthCheckServer();
+
+  resources.server = healthServer;
 
   logger.info('Waiting for the old instance to down...');
   await sleep(environmentConfig.ENV === 'local' ? 0 : ms('5s'));
@@ -85,6 +113,8 @@ import { i18n } from './i18n';
     },
   });
 
+  resources.runner = runner;
+
   /**
    * Check when the bot is run
    */
@@ -106,32 +136,24 @@ import { i18n } from './i18n';
 
   // Sends the /updates broadcast outside the update handlers; its own Api keeps each send under the lease time
   const broadcastApi = new Api(environmentConfig.BOT_TOKEN, { timeoutSeconds: 20 });
+  // A short timeout keeps a creator message inside the shutdown time limit
+  const notifyApi = new Api(environmentConfig.BOT_TOKEN, { timeoutSeconds: 5 });
 
   const broadcastWorker = new BroadcastWorker({
     store: broadcastStore,
     botId: bot.botInfo.id,
     send: (chatId, text, entities, wait) => sendBroadcastMessage(broadcastApi, chatId, text, entities, wait),
-    notify: (chatId, text) => bot.api.sendMessage(chatId, text),
+    notify: (chatId, text) => notifyApi.sendMessage(chatId, text),
     texts: (locale, key, parameters) => i18n.t(locale, key, parameters),
   });
 
   setBroadcastWorker(broadcastWorker);
+  resources.broadcastWorker = broadcastWorker;
   broadcastWorker.start();
-
-  // Enable graceful stop
-  const stopRunner = () => {
-    broadcastWorker.stop().catch((error: unknown) => logger.error({ err: error }, 'Broadcast worker stop failed'));
-
-    return runner.isRunning() && runner.stop();
-  };
 
   const newMemoryUsage = process.memoryUsage();
 
   logger.info(`Memory Usage: ${newMemoryUsage.rss / 1024 / 1024} MB`);
-
-  process.once('SIGINT', stopRunner);
-
-  process.once('SIGTERM', stopRunner);
 })().catch((error) => {
   logger.error('FATAL: Bot crashed with error:', error);
   throw error;

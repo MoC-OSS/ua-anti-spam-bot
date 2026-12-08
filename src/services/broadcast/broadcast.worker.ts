@@ -19,6 +19,19 @@ export const STALE_AFTER_MS = 15 * 60 * 1000;
 /** A dry run sends nothing; the short pause keeps its Redis calls from crowding out the bot's own. */
 export const DRY_PACE_MS = 10;
 
+/** Below this many targets every 10 % step is about one chat, so progress messages would only add noise. */
+export const MIN_PROGRESS_TARGETS = 10;
+
+export type BroadcastResult = 'cancelled' | 'finished';
+
+/**
+ * The result that the summary shows.
+ * @param job - The job that ends
+ * @returns Cancelled for a cancelled job, finished otherwise
+ */
+export const getBroadcastResult = (job: Pick<BroadcastJob, 'status'>): BroadcastResult =>
+  job.status === 'cancelled' ? 'cancelled' : 'finished';
+
 export type BroadcastTexts = (locale: string, key: string, parameters?: Record<string, number | string>) => string;
 
 export interface BroadcastWorkerOptions {
@@ -370,7 +383,7 @@ export class BroadcastWorker {
 
       const decile = Math.floor((processed * 10) / job.total);
 
-      if (decile > lastDecile && decile < 10) {
+      if (job.total >= MIN_PROGRESS_TARGETS && decile > lastDecile && decile < 10) {
         lastDecile = decile;
         // eslint-disable-next-line no-await-in-loop
         await this.tell(job, 'updates-progress', { finished: processed, total: job.total, type: job.mode });
@@ -394,7 +407,7 @@ export class BroadcastWorker {
 
     await this.tell(job, 'updates-summary', {
       mode: job.mode,
-      status: job.status,
+      status: getBroadcastResult(job),
       total: job.total,
       sent: job.sent,
       blocked: job.blocked,

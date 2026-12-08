@@ -1,4 +1,4 @@
-import { getTestTargets, UpdatesCommand } from '@bot/commands/private/updates.command';
+import { getTestButtonKey, getTestTargets, UpdatesCommand } from '@bot/commands/private/updates.command';
 
 const { mockStartBroadcast, mockCountTargets, mockWake, mockStore, mockConfig } = vi.hoisted(() => ({
   mockStartBroadcast: vi.fn(),
@@ -234,6 +234,25 @@ describe('UpdatesCommand', () => {
       mockConfig.DISABLE_LOGS_CHAT = true;
 
       expect(getTestTargets()).toEqual({ supergroup: [], private: ['42'] });
+    });
+  });
+
+  describe('getTestButtonKey', () => {
+    it('should name only the creator outside production', () => {
+      expect(getTestButtonKey()).toBe('updates-button-test-me');
+    });
+
+    it('should name the logs chat on production', () => {
+      mockConfig.ENV = 'production';
+
+      expect(getTestButtonKey()).toBe('updates-button-test');
+    });
+
+    it('should name only the creator when the logs chat is switched off', () => {
+      mockConfig.ENV = 'production';
+      mockConfig.DISABLE_LOGS_CHAT = true;
+
+      expect(getTestButtonKey()).toBe('updates-button-test-me');
     });
   });
 
