@@ -20,7 +20,7 @@
 
 ## 4. Redis in CI
 
-- [ ] 4.1 Add a `redis:7-alpine` service and `REDIS_TEST_URL` to the `tests` job in `.github/workflows/tests.yml`; verify locally with `docker compose up -d redis` and `REDIS_TEST_URL=redis://localhost:6379 npx vitest run tests/integration` (no skipped tests), then stop the container
+- [x] 4.1 Add a `redis:7-alpine` service and `REDIS_TEST_URL` to the `tests` job in `.github/workflows/tests.yml`; verify locally with `docker compose up -d redis` and `REDIS_TEST_URL=redis://localhost:6379 npx vitest run tests/integration` (no skipped tests), then stop the container
 
 ## 5. Verification
 
