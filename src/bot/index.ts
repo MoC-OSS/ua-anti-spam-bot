@@ -10,6 +10,9 @@ import { Api, Bot } from 'grammy';
 import ms from 'ms';
 import type * as z from 'zod';
 
+import * as redisClient from '@db/redis.client';
+
+import { alarmService } from '@services/alarm.service';
 import { sendBroadcastMessage } from '@services/broadcast/broadcast.sender';
 import { broadcastStore, setBroadcastWorker } from '@services/broadcast/broadcast.service';
 import { BroadcastWorker } from '@services/broadcast/broadcast.worker';
@@ -28,9 +31,10 @@ import { logger } from '@utils/logger.util';
 import { version } from '../../package.json';
 
 import { getBot } from './bot';
-import { attachBotApiRoutes, startHealthCheckServer } from './bot-server';
+import { attachBotApiRoutes, closeServer, startHealthCheckServer } from './bot-server';
 import { logsChat } from './creator';
 import { i18n } from './i18n';
+import { createShutdown } from './shutdown';
 
 (async () => {
   try {
@@ -50,7 +54,7 @@ import { i18n } from './i18n';
   }
 
   // Start health-check server immediately so ALB probes pass during model loading.
-  const healthApp = startHealthCheckServer();
+  const { app: healthApp, server: healthServer } = startHealthCheckServer();
 
   logger.info('Waiting for the old instance to down...');
   await sleep(environmentConfig.ENV === 'local' ? 0 : ms('5s'));
@@ -118,20 +122,28 @@ import { i18n } from './i18n';
   setBroadcastWorker(broadcastWorker);
   broadcastWorker.start();
 
-  // Enable graceful stop
-  const stopRunner = () => {
-    broadcastWorker.stop().catch((error: unknown) => logger.error({ err: error }, 'Broadcast worker stop failed'));
-
-    return runner.isRunning() && runner.stop();
-  };
+  // Open timers and the NSFW worker thread keep the event loop alive, so the shutdown ends with an explicit exit
+  const shutdown = createShutdown({
+    steps: [
+      { name: 'runner', run: () => runner.isRunning() && runner.stop() },
+      { name: 'broadcast worker', run: () => broadcastWorker.stop() },
+      { name: 'http server', run: () => closeServer(healthServer) },
+      { name: 'alarm service', run: () => alarmService.disable('shutdown') },
+      { name: 'redis', run: () => redisClient.client.isOpen && redisClient.client.quit() },
+    ],
+  });
 
   const newMemoryUsage = process.memoryUsage();
 
   logger.info(`Memory Usage: ${newMemoryUsage.rss / 1024 / 1024} MB`);
 
-  process.once('SIGINT', stopRunner);
+  process.on('SIGINT', (signal) => {
+    shutdown(signal).catch(() => {});
+  });
 
-  process.once('SIGTERM', stopRunner);
+  process.on('SIGTERM', (signal) => {
+    shutdown(signal).catch(() => {});
+  });
 })().catch((error) => {
   logger.error('FATAL: Bot crashed with error:', error);
   throw error;

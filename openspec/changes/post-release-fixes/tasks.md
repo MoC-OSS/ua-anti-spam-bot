@@ -2,9 +2,9 @@
 
 ## 1. Clean shutdown
 
-- [ ] 1.1 Add `createShutdown` in `src/bot/shutdown.ts` (ordered steps, logged failures, `exit(0)`, 10 s timeout with `exit(1)`, one run per process) and verify `tests/bot/shutdown.spec.ts` covers order, a failing step, idempotence and the timeout
-- [ ] 1.2 Return the `http.Server` from `startHealthCheckServer` and verify `tsc --noEmit` passes
-- [ ] 1.3 Wire the steps in `src/bot/index.ts` (runner, broadcast worker, HTTP server, alarm service, Redis client) with `process.on('SIGINT' | 'SIGTERM')` and verify `npm run lint` passes
+- [x] 1.1 Add `createShutdown` in `src/bot/shutdown.ts` (ordered steps, logged failures, `exit(0)`, 10 s timeout with `exit(1)`, one run per process) and verify `tests/bot/shutdown.spec.ts` covers order, a failing step, idempotence and the timeout
+- [x] 1.2 Return the `http.Server` from `startHealthCheckServer` and verify `tsc --noEmit` passes
+- [x] 1.3 Wire the steps in `src/bot/index.ts` (runner, broadcast worker, HTTP server, alarm service, Redis client) with `process.on('SIGINT' | 'SIGTERM')` and verify `npm run lint` passes
 
 ## 2. Backend address
 
