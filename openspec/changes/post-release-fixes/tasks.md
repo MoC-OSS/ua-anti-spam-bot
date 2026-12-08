@@ -1,0 +1,32 @@
+# Tasks
+
+## 1. Clean shutdown
+
+- [ ] 1.1 Add `createShutdown` in `src/bot/shutdown.ts` (ordered steps, logged failures, `exit(0)`, 10 s timeout with `exit(1)`, one run per process) and verify `tests/bot/shutdown.spec.ts` covers order, a failing step, idempotence and the timeout
+- [ ] 1.2 Return the `http.Server` from `startHealthCheckServer` and verify `tsc --noEmit` passes
+- [ ] 1.3 Wire the steps in `src/bot/index.ts` (runner, broadcast worker, HTTP server, alarm service, Redis client) with `process.on('SIGINT' | 'SIGTERM')` and verify `npm run lint` passes
+
+## 2. Backend address
+
+- [ ] 2.1 Add `BACKEND_PROTOCOL` (`http` | `https`, default `http`) to `src/shared/config/env.schema.ts` and document it in `.env.template`; verify `tests/shared/config/env.schema.spec.ts` checks the default and rejects another value
+- [ ] 2.2 Add `getBackendUrl` in `src/shared/config/backend-url.ts` and verify `tests/shared/config/backend-url.spec.ts` checks the default `http://localhost:3000` and the `https` address
+- [ ] 2.3 Use the helper in `message.handler.ts`, `nsfw-filter.composer.ts`, `delete-swindlers.middleware.ts` and `parse-video-frames.middleware.ts`, and verify no `http://${environmentConfig.HOST}` is left in `src/`
+
+## 3. Broadcast texts
+
+- [ ] 3.1 Pass `finished` or `cancelled` to `updates-summary` and localize it in `en.ftl` and `uk.ftl`; verify the worker unit test and the integration spec expect the new status
+- [ ] 3.2 Add `updates-button-test-me` in both locales and pick the test-button key from `getTestTargets()`; verify `updates.command.spec.ts` checks both labels and `updates.menu.spec.ts` keeps callback data within 64 bytes
+- [ ] 3.3 Report progress only for jobs with 10 or more targets; verify a worker unit test for 9 and 10 targets and an integration test for a small job
+
+## 4. Redis in CI
+
+- [ ] 4.1 Add a `redis:7-alpine` service and `REDIS_TEST_URL` to the `tests` job in `.github/workflows/tests.yml`; verify locally with `docker compose up -d redis` and `REDIS_TEST_URL=redis://localhost:6379 npx vitest run tests/integration` (no skipped tests), then stop the container
+
+## 5. Verification
+
+- [ ] 5.1 Run `npm run lint` (ESLint, `tsc`, tests) and `openspec validate post-release-fixes`, and verify both pass
+
+## Workflow follow-up
+
+- After the production release, set `BACKEND_PROTOCOL=https` and `PORT=443` in the bot task definition.
+- Archive this change once it merges.
