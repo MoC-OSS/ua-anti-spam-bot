@@ -2,6 +2,8 @@ node_modules
 vendor
 npm-debug.log
 .env
+.env.*
+!.env.template
 .DS_Store
 .agents
 .git
