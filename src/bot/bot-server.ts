@@ -49,16 +49,6 @@ export const startHealthCheckServer = (): HealthCheckServer => {
 };
 
 /**
- * Stops accepting connections and resolves when the requests in flight end.
- * @param server - The HTTP server to close
- * @returns A promise that resolves when the server is closed
- */
-export const closeServer = (server: Server): Promise<void> =>
-  new Promise((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-
-/**
  * Attaches the full API router and middleware to an existing Express app after the bot is ready.
  * @param app - The Express application returned by {@link startHealthCheckServer}.
  * @param bot - The fully initialized Grammy bot instance.

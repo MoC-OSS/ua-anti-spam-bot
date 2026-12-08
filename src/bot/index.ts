@@ -31,10 +31,11 @@ import { logger } from '@utils/logger.util';
 import { version } from '../../package.json';
 
 import { getBot } from './bot';
-import { attachBotApiRoutes, closeServer, startHealthCheckServer } from './bot-server';
+import { attachBotApiRoutes, startHealthCheckServer } from './bot-server';
 import { logsChat } from './creator';
 import { i18n } from './i18n';
-import { createShutdown } from './shutdown';
+import type { ShutdownResources } from './shutdown';
+import { buildShutdownSteps, createShutdown } from './shutdown';
 
 (async () => {
   try {
@@ -44,6 +45,27 @@ import { createShutdown } from './shutdown';
     // eslint-disable-next-line unicorn/no-process-exit
     process.exit(1);
   }
+
+  // Registered before the async startup, so a stop during model loading also exits cleanly
+  const resources: ShutdownResources = {};
+
+  // Open timers and the NSFW worker thread keep the event loop alive, so the shutdown ends with an explicit exit
+  const shutdown = createShutdown({
+    steps: buildShutdownSteps({
+      resources,
+      isAlarmEnabled: !environmentConfig.DISABLE_ALARM_API,
+      disableAlarm: () => alarmService.disable('shutdown'),
+      redis: redisClient.client,
+    }),
+  });
+
+  process.on('SIGINT', (signal) => {
+    shutdown(signal).catch(() => {});
+  });
+
+  process.on('SIGTERM', (signal) => {
+    shutdown(signal).catch(() => {});
+  });
 
   /**
    * Tensorflow.js offers two flags, enableProdMode and enableDebugMode.
@@ -55,6 +77,8 @@ import { createShutdown } from './shutdown';
 
   // Start health-check server immediately so ALB probes pass during model loading.
   const { app: healthApp, server: healthServer } = startHealthCheckServer();
+
+  resources.server = healthServer;
 
   logger.info('Waiting for the old instance to down...');
   await sleep(environmentConfig.ENV === 'local' ? 0 : ms('5s'));
@@ -89,6 +113,8 @@ import { createShutdown } from './shutdown';
     },
   });
 
+  resources.runner = runner;
+
   /**
    * Check when the bot is run
    */
@@ -110,40 +136,24 @@ import { createShutdown } from './shutdown';
 
   // Sends the /updates broadcast outside the update handlers; its own Api keeps each send under the lease time
   const broadcastApi = new Api(environmentConfig.BOT_TOKEN, { timeoutSeconds: 20 });
+  // A short timeout keeps a creator message inside the shutdown time limit
+  const notifyApi = new Api(environmentConfig.BOT_TOKEN, { timeoutSeconds: 5 });
 
   const broadcastWorker = new BroadcastWorker({
     store: broadcastStore,
     botId: bot.botInfo.id,
     send: (chatId, text, entities, wait) => sendBroadcastMessage(broadcastApi, chatId, text, entities, wait),
-    notify: (chatId, text) => bot.api.sendMessage(chatId, text),
+    notify: (chatId, text) => notifyApi.sendMessage(chatId, text),
     texts: (locale, key, parameters) => i18n.t(locale, key, parameters),
   });
 
   setBroadcastWorker(broadcastWorker);
+  resources.broadcastWorker = broadcastWorker;
   broadcastWorker.start();
-
-  // Open timers and the NSFW worker thread keep the event loop alive, so the shutdown ends with an explicit exit
-  const shutdown = createShutdown({
-    steps: [
-      { name: 'runner', run: () => runner.isRunning() && runner.stop() },
-      { name: 'broadcast worker', run: () => broadcastWorker.stop() },
-      { name: 'http server', run: () => closeServer(healthServer) },
-      { name: 'alarm service', run: () => alarmService.disable('shutdown') },
-      { name: 'redis', run: () => redisClient.client.isOpen && redisClient.client.quit() },
-    ],
-  });
 
   const newMemoryUsage = process.memoryUsage();
 
   logger.info(`Memory Usage: ${newMemoryUsage.rss / 1024 / 1024} MB`);
-
-  process.on('SIGINT', (signal) => {
-    shutdown(signal).catch(() => {});
-  });
-
-  process.on('SIGTERM', (signal) => {
-    shutdown(signal).catch(() => {});
-  });
 })().catch((error) => {
   logger.error('FATAL: Bot crashed with error:', error);
   throw error;

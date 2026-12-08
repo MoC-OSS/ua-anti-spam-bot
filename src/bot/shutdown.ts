@@ -3,6 +3,8 @@
  * @description Stops the bot process on a termination signal: runs the steps in order, then exits.
  */
 
+import type { Server } from 'node:http';
+
 import { logger } from '@utils/logger.util';
 
 export const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -10,6 +12,100 @@ export const SHUTDOWN_TIMEOUT_MS = 10_000;
 export interface ShutdownStep {
   name: string;
   run: () => unknown;
+}
+
+export interface ShutdownResourcesRunner {
+  isRunning: () => boolean;
+  stop: () => Promise<void>;
+}
+
+export interface ShutdownResourcesBroadcastWorker {
+  stop: () => Promise<void>;
+}
+
+/** What the bot process has started so far; startup fills it in as each part becomes available. */
+export interface ShutdownResources {
+  runner?: ShutdownResourcesRunner;
+  broadcastWorker?: ShutdownResourcesBroadcastWorker;
+  server?: Server;
+}
+
+export interface ShutdownDependenciesRedis {
+  isOpen: boolean;
+  isReady: boolean;
+  close: () => Promise<void>;
+  destroy: () => void;
+}
+
+export interface ShutdownDependencies {
+  resources: ShutdownResources;
+  isAlarmEnabled: boolean;
+  disableAlarm: () => Promise<void>;
+  redis: ShutdownDependenciesRedis;
+}
+
+/**
+ * Stops accepting connections and resolves when the requests in flight end.
+ * @param server - The HTTP server to close
+ * @returns A promise that resolves when the server is closed
+ */
+export const closeServer = (server: Server): Promise<void> =>
+  new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+
+/**
+ * The shutdown steps of the bot process. Each step reads the resources when it runs and skips what never started.
+ * @param dependencies - The resources and clients to stop
+ * @param dependencies.resources - What the process started so far
+ * @param dependencies.isAlarmEnabled - False when DISABLE_ALARM_API switches the alarm subscriber off
+ * @param dependencies.disableAlarm - Closes the alarm subscriber
+ * @param dependencies.redis - The main Redis client
+ * @returns The steps in order
+ */
+export function buildShutdownSteps({ resources, isAlarmEnabled, disableAlarm, redis }: ShutdownDependencies): ShutdownStep[] {
+  const steps: ShutdownStep[] = [
+    {
+      // In parallel, so a runner that waits for its fetch does not take the worker's time to release the lease
+      name: 'runner and broadcast worker',
+      run: async () => {
+        const { runner, broadcastWorker } = resources;
+
+        const results = await Promise.allSettled([
+          runner?.isRunning() ? runner.stop() : undefined,
+          broadcastWorker ? broadcastWorker.stop() : undefined,
+        ]);
+
+        const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason as unknown);
+
+        if (errors.length > 0) {
+          throw new AggregateError(errors, 'Runner or broadcast worker stop failed');
+        }
+      },
+    },
+    {
+      name: 'http server',
+      run: () => (resources.server?.listening ? closeServer(resources.server) : undefined),
+    },
+  ];
+
+  if (isAlarmEnabled) {
+    steps.push({ name: 'alarm service', run: disableAlarm });
+  }
+
+  steps.push({
+    name: 'redis',
+    // close() waits for pending commands; a client that is not ready would wait in its offline queue
+    run: async () => {
+      if (redis.isReady) {
+        await redis.close();
+      } else if (redis.isOpen) {
+        redis.destroy();
+      }
+    },
+  });
+
+  return steps;
 }
 
 export interface CreateShutdownOptions {
