@@ -362,7 +362,10 @@ updates-already-running = A broadcast already runs or finishes. Check /updates_s
 updates-prepare-failed = The broadcast could not start. Nothing was sent.
 updates-resumed = The broadcast continues after a restart. Chats left: { $left }. Unknown delivery after crashes: { $unknown }.
 updates-paused-stale = The broadcast stopped at { $since } and is paused. Sent: { $sent }, chats left: { $left }. /updates_resume continues it, /updates_cancel stops it. The broadcast is deleted 3 days after it stopped.
-updates-summary = Broadcast finished ({ $mode }, { $status }) in { $minutes } min.
+updates-summary = Broadcast { $status ->
+        [cancelled] cancelled
+       *[finished] finished
+    } ({ $mode }) in { $minutes } min.
     Total: { $total }, sent: { $sent }, blocked: { $blocked }, failed: { $failed }, unknown: { $unknown }.
     A live run to these chats takes about { $liveMinutes } min.
 updates-no-job = There is no broadcast.

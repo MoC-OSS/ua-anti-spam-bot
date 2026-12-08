@@ -362,7 +362,10 @@ updates-already-running = Розсилка вже йде або завершує
 updates-prepare-failed = Розсилка не запустилась. Нічого не надіслано.
 updates-resumed = Розсилка продовжується після перезапуску. Лишилось чатів: { $left }. Невідома доставка після збоїв: { $unknown }.
 updates-paused-stale = Розсилка зупинилась о { $since } і стоїть на паузі. Надіслано: { $sent }, лишилось чатів: { $left }. /updates_resume продовжує, /updates_cancel зупиняє. Розсилка видалиться через 3 дні після зупинки.
-updates-summary = Розсилка завершена ({ $mode }, { $status }) за { $minutes } хв.
+updates-summary = Розсилку { $status ->
+        [cancelled] скасовано
+       *[finished] завершено
+    } ({ $mode }) за { $minutes } хв.
     Всього: { $total }, надіслано: { $sent }, заблоковано: { $blocked }, помилки: { $failed }, невідомо: { $unknown }.
     Живий прогін на ці чати займе приблизно { $liveMinutes } хв.
 updates-no-job = Розсилки немає.

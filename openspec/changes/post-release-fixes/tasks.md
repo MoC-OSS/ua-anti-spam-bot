@@ -14,9 +14,9 @@
 
 ## 3. Broadcast texts
 
-- [ ] 3.1 Pass `finished` or `cancelled` to `updates-summary` and localize it in `en.ftl` and `uk.ftl`; verify the worker unit test and the integration spec expect the new status
-- [ ] 3.2 Add `updates-button-test-me` in both locales and pick the test-button key from `getTestTargets()`; verify `updates.command.spec.ts` checks both labels and `updates.menu.spec.ts` keeps callback data within 64 bytes
-- [ ] 3.3 Report progress only for jobs with 10 or more targets; verify a worker unit test for 9 and 10 targets and an integration test for a small job
+- [x] 3.1 Pass `finished` or `cancelled` to `updates-summary` and localize it in `en.ftl` and `uk.ftl`; verify the worker unit test and the integration spec expect the new status
+- [x] 3.2 Add `updates-button-test-me` in both locales and pick the test-button key from `getTestTargets()`; verify `updates.command.spec.ts` checks both labels and `updates.menu.spec.ts` keeps callback data within 64 bytes
+- [x] 3.3 Report progress only for jobs with 10 or more targets; verify a worker unit test for 9 and 10 targets and an integration test for a small job
 
 ## 4. Redis in CI
 
