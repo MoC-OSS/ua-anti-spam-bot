@@ -2,24 +2,68 @@ import { Composer } from 'grammy';
 
 import Bottleneck from 'bottleneck';
 
+import { iterateUniqueChatRecords } from '@db/redis.client';
+
 import { getSuccessfulMessage, getUpdateMessage } from '@message';
 
-import { redisService } from '@services/redis.service';
-
 import type { GrammyContext } from '@app-types/context';
-import type { ChatSession } from '@app-types/session';
 
 import { handleError } from '@utils/error-handler.util';
 
 const supportChatId = -1_001_788_350_185;
 const pollId = 4080;
+const skippedTopCount = 10;
+const topCount = 60;
+
+interface PollCandidate {
+  id: string;
+  membersCount: number;
+}
+
+interface CollectPollCandidatesReturn {
+  top: PollCandidate[];
+  total: number;
+}
+
+/**
+ * Keeps the supergroups with the most members while the sessions stream in.
+ * @returns The largest supergroups, sorted from largest, ties in scan order, and the number of qualifying supergroups
+ */
+async function collectPollCandidates(): Promise<CollectPollCandidatesReturn> {
+  const top: PollCandidate[] = [];
+  let total = 0;
+
+  for await (const batch of iterateUniqueChatRecords()) {
+    const candidates = batch
+      .filter((session) => session.payload.chatType === 'supergroup' && !session.payload.botRemoved && session.payload.chatMembersCount)
+      .filter((session) => +session.id !== supportChatId);
+
+    total += candidates.length;
+
+    for (const session of candidates) {
+      const candidate = { id: session.id, membersCount: session.payload.chatMembersCount };
+      // After equal counts, so ties keep scan order
+      const index = top.findIndex((entry) => entry.membersCount < candidate.membersCount);
+
+      if (index === -1) {
+        top.push(candidate);
+      } else {
+        top.splice(index, 0, candidate);
+      }
+
+      top.length = Math.min(top.length, topCount);
+    }
+  }
+
+  return { top, total };
+}
 
 /**
  * Sends a feature poll message to selected supergroups using rate-limited bulk sending.
  * @param context - The Grammy context from the triggering update.
- * @param sessions - List of chat sessions to receive the poll message.
+ * @param chatIds - The ids of the chats to receive the poll message.
  */
-async function bulkSending(context: GrammyContext, sessions: ChatSession[]) {
+async function bulkSending(context: GrammyContext, chatIds: string[]) {
   return new Promise<void>((resolve) => {
     const limiter = new Bottleneck({
       maxConcurrent: 1,
@@ -34,16 +78,16 @@ async function bulkSending(context: GrammyContext, sessions: ChatSession[]) {
 
 Дякую!`.trim();
 
-    const totalCount = sessions.length;
+    const totalCount = chatIds.length;
     const chunkSize = Math.ceil(totalCount / 10);
     let finishedCount = 0;
     let successCount = 0;
 
-    sessions.forEach((chartSession) => {
+    chatIds.forEach((chatId) => {
       limiter
         .schedule(async () => {
           await context.api
-            .sendMessage(chartSession.id, message, { parse_mode: 'HTML' })
+            .sendMessage(chatId, message, { parse_mode: 'HTML' })
             // eslint-disable-next-line sonarjs/no-nested-functions
             .then(() => {
               successCount += 1;
@@ -54,7 +98,7 @@ async function bulkSending(context: GrammyContext, sessions: ChatSession[]) {
               finishedCount += 1;
             });
 
-          await context.api.forwardMessage(+chartSession.id, supportChatId, pollId);
+          await context.api.forwardMessage(+chatId, supportChatId, pollId);
         })
         .catch(handleError);
     });
@@ -76,17 +120,8 @@ async function bulkSending(context: GrammyContext, sessions: ChatSession[]) {
 export const featurePollComposer = new Composer<GrammyContext>();
 
 featurePollComposer.command('feature_poll', async (context) => {
-  const allSessions = await redisService.getChatSessions();
-
-  const superGroupsSessions = allSessions
-    .filter((session) => session.payload.chatType === 'supergroup' && !session.payload.botRemoved && session.payload.chatMembersCount)
-    .filter((session) => +session.id !== supportChatId);
-
-  const sortedSuperGroupsSessions = superGroupsSessions.toSorted(
-    (left, right) => right.payload.chatMembersCount - left.payload.chatMembersCount,
-  );
-
-  const sessions = sortedSuperGroupsSessions.slice(10, 60);
+  const { top, total } = await collectPollCandidates();
+  const sessions = top.slice(skippedTopCount, topCount).map((candidate) => candidate.id);
 
   await context.reply('Check if has access to the group');
   await context.api.getChat(supportChatId);
@@ -96,6 +131,6 @@ featurePollComposer.command('feature_poll', async (context) => {
     await bulkSending(context, sessions);
     await context.reply('Ended feature poll');
   } else {
-    await context.reply(`There are no sessions. Total sessions: ${sortedSuperGroupsSessions.length}`);
+    await context.reply(`There are no sessions. Total sessions: ${total}`);
   }
 });

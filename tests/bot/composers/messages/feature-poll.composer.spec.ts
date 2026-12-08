@@ -12,9 +12,17 @@ const { mockGetChatSessions } = vi.hoisted(() => ({
   mockGetChatSessions: vi.fn().mockResolvedValue([]),
 }));
 
-vi.mock('@services/redis.service', () => ({
-  redisService: {
-    getChatSessions: mockGetChatSessions,
+vi.mock('@db/redis.client', () => ({
+  /**
+   * Yields the mocked sessions in two batches, as SCAN would.
+   * @yields {unknown[]} One batch of sessions
+   */
+  async *iterateUniqueChatRecords() {
+    const sessions = (await mockGetChatSessions()) as unknown[];
+    const middle = Math.ceil(sessions.length / 2);
+
+    yield sessions.slice(0, middle);
+    yield sessions.slice(middle);
   },
 }));
 
@@ -109,7 +117,7 @@ describe('featurePollComposer', () => {
 
         const replyTexts = chats.outgoing.getAll<'sendMessage'>().map((request) => request?.payload?.text as string | undefined);
 
-        expect(replyTexts.some((textValue) => textValue?.includes('There are no sessions'))).toBe(true);
+        expect(replyTexts).toContain('There are no sessions. Total sessions: 5');
       });
 
       it('should filter out botRemoved sessions', async () => {
@@ -142,6 +150,35 @@ describe('featurePollComposer', () => {
 
         expect(replyTexts.some((textValue) => textValue?.includes('Started feature poll'))).toBe(true);
         expect(replyTexts.some((textValue) => textValue?.includes('Ended feature poll'))).toBe(true);
+      });
+
+      it('should poll ranks 11 to 60 by member count, ties in scan order', async () => {
+        // 80 groups, many with equal member counts
+        const sessions = Array.from({ length: 80 }, (_, index) =>
+          createSuperGroupSession(-(1_001_000_000 + index), 100 + ((index * 7) % 13)),
+        );
+
+        mockGetChatSessions.mockResolvedValue(sessions);
+
+        const expected = sessions
+          .toSorted((left, right) => right.payload.chatMembersCount - left.payload.chatMembersCount)
+          .slice(10, 60)
+          .map((session) => session.id);
+
+        vi.useFakeTimers();
+        const promise = user.sendCommand('/feature_poll', undefined, { chat: group });
+
+        await vi.runAllTimersAsync();
+        await promise;
+        vi.useRealTimers();
+
+        const polledIds = chats.outgoing
+          .getAll<'sendMessage'>()
+          .map((request) => request?.payload)
+          .filter((payload) => payload?.parse_mode === 'HTML')
+          .map((payload) => String(payload?.chat_id));
+
+        expect(polledIds).toEqual(expected);
       });
     });
   });
