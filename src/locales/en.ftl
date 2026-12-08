@@ -352,6 +352,7 @@ updates-done-count = Sent { $success }/{ $total } messages.
 updates-declined = Sorry, you don't have permission for this command.😞
 updates-button-live = Send to all ✅
 updates-button-test = Test: me and the logs chat 🧪
+updates-button-test-me = Test: only me 🧪
 updates-button-dry = Dry run 🔍
 updates-button-live-yes = Yes, send to all { $count } chats
 updates-button-live-no = No, cancel ⛔️

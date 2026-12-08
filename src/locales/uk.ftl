@@ -352,6 +352,7 @@ updates-done-count = Було відправлено { $success }/{ $total } п�
 updates-declined = Вибач, але у тебе немає прав для цієї команди.😞
 updates-button-live = Надіслати всім ✅
 updates-button-test = Тест: мені і в лог-чат 🧪
+updates-button-test-me = Тест: тільки мені 🧪
 updates-button-dry = Пробний прогін 🔍
 updates-button-live-yes = Так, надіслати всім { $count } чатам
 updates-button-live-no = Ні, скасувати ⛔️

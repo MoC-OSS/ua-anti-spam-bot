@@ -3,7 +3,7 @@ import { Bot } from 'grammy';
 import type { Chats, User } from 'grammy-testing';
 import { prepareBot } from 'grammy-testing';
 
-import { UpdatesCommand } from '@bot/commands/private/updates.command';
+import { getTestButtonKey, UpdatesCommand } from '@bot/commands/private/updates.command';
 import { i18n } from '@bot/i18n';
 
 import type { GrammyContext } from '@app-types/context';
@@ -26,16 +26,19 @@ const command = new UpdatesCommand();
 let chats: Chats<GrammyContext>;
 let creator: User<GrammyContext>;
 
-/** Callback data of every inline button that the bot sent. */
-const sentCallbackData = () =>
+/** Every inline button that the bot sent. */
+const sentButtons = () =>
   chats.outgoing
     .getAll<'sendMessage'>()
     .flatMap(
       (request) =>
-        (request?.payload.reply_markup as { inline_keyboard?: { callback_data?: string }[][] } | undefined)?.inline_keyboard ?? [],
+        (request?.payload.reply_markup as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)
+          ?.inline_keyboard ?? [],
     )
-    .flat()
-    .map((button) => button.callback_data ?? '');
+    .flat();
+
+/** Callback data of every inline button that the bot sent. */
+const sentCallbackData = () => sentButtons().map((button) => button.callback_data ?? '');
 
 describe('UpdatesCommand menus in a bot', () => {
   beforeAll(async () => {
@@ -59,5 +62,11 @@ describe('UpdatesCommand menus in a bot', () => {
     // Telegram rejects callback data over 64 bytes with BUTTON_DATA_INVALID
     callbackData.forEach((item) => expect(Buffer.byteLength(item)).toBeLessThanOrEqual(64));
     expect(mockStartBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('should label the test button with the real test targets', () => {
+    const labels = sentButtons().map((button) => button.text);
+
+    expect(labels).toContain(i18n.t('uk', getTestButtonKey()));
   });
 });
