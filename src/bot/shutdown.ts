@@ -143,6 +143,8 @@ export function createShutdown({ steps, timeoutMs = SHUTDOWN_TIMEOUT_MS, exit = 
         return;
       }
 
+      logger.info(`Shutdown step "${step.name}"...`);
+
       try {
         await step.run();
       } catch (error) {

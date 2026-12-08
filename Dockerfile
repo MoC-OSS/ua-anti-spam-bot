@@ -38,4 +38,6 @@ RUN set -eu; \
 
 USER node
 
-CMD ["npm", "run", "start:bot:prod"]
+# Node runs as PID 1 and gets SIGTERM itself. Through npm and the tsx CLI, tsx kills a child whose event loop is
+# busy before the bot's shutdown handler runs. The backend task overrides this command.
+CMD ["node", "--import", "tsx", "src/bot/index.ts"]
