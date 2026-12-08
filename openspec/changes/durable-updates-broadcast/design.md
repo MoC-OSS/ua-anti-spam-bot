@@ -17,15 +17,15 @@ All under `broadcast:`, which no session selector matches.
 | `broadcast:job` | hash | `id`, `botId`, `mode` (`live`, `test`, `dry`), `status` (`preparing`, `running`, `paused`, `cancelled`), `creatorChatId`, `text`, `entities` (JSON), `inflight` (chat id or empty), `total`, `sent`, `blocked`, `failed`, `unknown`, `startedAt`, `heartbeatAt`, `nextReportAt` |
 | `broadcast:queue:supergroup` | list | chat ids |
 | `broadcast:queue:private` | list | chat ids |
-| `broadcast:lock` | string | lease owner (process id), `PX 60000` |
+| `broadcast:lock` | string | lease owner (a random UUID made at process start), `PX 60000` |
 
-Every write that the worker or the command makes after creation runs in one Lua script that first checks `GET broadcast:lock == <me>` and `HGET broadcast:job id == <jobId>`, and refreshes `EXPIRE 1 day` on the three job keys. A process that lost the lease therefore cannot change the job, and keys of an active job do not expire; an abandoned job disappears one day after its last step.
+Every write of the preparing handler and the worker runs in one Lua script that first checks `GET broadcast:lock == <me>` and `HGET broadcast:job id == <jobId>`, and refreshes `EXPIRE 1 day` on the three job keys. A process that lost the lease therefore cannot change the job, and keys of an active job do not expire; an abandoned job disappears one day after its last step. The job is created by one script (`HSETNX`-style check, all fields, `EXPIRE`), so no partial job exists. The creator commands `/updates_cancel` and `/updates_resume` use scripts that check only the job id and the bot id, so they work while the worker holds the lease; they only stop or continue a job and never send.
 
 ## Lease
 
 - `SET broadcast:lock <processId> NX PX 60000`; renewal every 20 s with a value-checked `PEXPIRE` script; release with a value-checked `DEL` script. A failed renewal stops the worker before its next send.
 - The lease guards preparation as well as sending: the approve handler takes it before it creates the job and keeps it until the job is `running`.
-- Fencing for the send itself: the worker takes the next chat with the lease-checked script immediately before the send, and the broadcast `Api` uses `timeoutSeconds: 20`. A send therefore ends at least 40 s before a lost lease can pass to another process.
+- Fencing for the send itself: the script that takes the next chat also resets the lease to 60 s, and the broadcast `Api` uses `timeoutSeconds: 20`. Each send starts with 60 s of lease left and ends at least 40 s before the lease can pass to another process.
 - While a job exists and this process does not hold the lease, the worker tries to take it every 30 s (a new task takes over within about 1.5 min after the old one died).
 
 ## Flow
@@ -34,7 +34,7 @@ Every write that the worker or the command makes after creation runs in one Lua 
 2. Create (approve handler): take the lease, else reply "a broadcast is running or finishing" and stop. `HSETNX broadcast:job id <uuid>`; 0 → reply "already running", release the lease, stop. Write the fields with `status preparing`. Fill the queues in chunks of 1000 with the lease-checked script:
    - live and dry: the batched SCAN read, supergroups and private chats where the bot is not removed, each chat once;
    - test: the creator's private chat (`creatorId`), and the logs chat only when `ENV` is `production` and `DISABLE_LOGS_CHAT` is off.
-   Set `total` and `status running`, release the lease, reply "started" with the total, and wake the worker. Any error during preparation deletes the job keys, releases the lease and tells the creator nothing was sent.
+   Set `total` and `status running`, release the lease, reply "started" with the total, and wake the worker. The session step goes to `idle` and the saved text is cleared before the job is created, so a second press on an old menu does nothing (`sequentialize` handles the two presses one after another). Any error during preparation deletes the job keys, releases the lease and tells the creator nothing was sent.
 3. Worker (`BroadcastWorker`, one per process), started in `src/bot/index.ts` after `bot.init()` with a dedicated `Api(token, { timeoutSeconds: 20 })`. Its entry points (startup, wake, timers) catch and log every error; nothing reaches an unhandled rejection.
    - No job → idle. `botId` differs → idle, log once. Take the lease, else retry in 30 s.
    - `preparing` with the lease free: the preparing process died → delete the keys, tell the creator nothing was sent.
