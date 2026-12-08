@@ -1,394 +1,253 @@
-import { UpdatesCommand } from '@bot/commands/private/updates.command';
+import { getTestTargets, UpdatesCommand } from '@bot/commands/private/updates.command';
 
-// ---------------------------------------------------------------------------
-// Hoisted mocks – created before any imports so vi.mock() factories can use them
-// ---------------------------------------------------------------------------
-
-const {
-  mockIterateUniqueChatRecords,
-  mockGetSuccessfulMessage,
-  mockGetUpdateMessage,
-  mockGetUpdatesMessage,
-  mockHandleError,
-  mockBottleneckConstructor,
-} = vi.hoisted(() => ({
-  mockIterateUniqueChatRecords: vi.fn(),
-  mockGetSuccessfulMessage: vi.fn(),
-  mockGetUpdateMessage: vi.fn(),
-  mockGetUpdatesMessage: vi.fn(),
-  mockHandleError: vi.fn(),
-  /** Initialised with a no-op; reset in beforeEach via mockImplementation. */
-  mockBottleneckConstructor: vi.fn(),
+const { mockStartBroadcast, mockCountTargets, mockWake, mockStore, mockConfig } = vi.hoisted(() => ({
+  mockStartBroadcast: vi.fn(),
+  mockCountTargets: vi.fn(),
+  mockWake: vi.fn(),
+  mockStore: { getJob: vi.fn(), cancel: vi.fn(), resume: vi.fn() },
+  mockConfig: { ENV: 'local', DISABLE_LOGS_CHAT: false },
 }));
 
-/**
- * Creates a lightweight synchronous Bottleneck substitute.
- * Must be a `function` declaration (not an arrow) because vitest 4.x
- * calls `new implementation()` when the mock is invoked with `new`.
- *
- * - `schedule` calls the job immediately and fires the `done` handler.
- * - `on('empty', handler)` defers the handler to the next microtask
- *   so the outer Promise resolves after all scheduled jobs complete.
- */
-function createBottleneckInstance() {
-  const handlers = new Map<string, (...arguments_: unknown[]) => void>();
-
-  return {
-    schedule: vi.fn().mockImplementation(async (scheduledTask: () => Promise<unknown>) => {
-      try {
-        await scheduledTask();
-      } catch {
-        // errors are forwarded by the real code via .catch(handleError)
-      }
-
-      handlers.get('done')?.();
-    }),
-    on: vi.fn().mockImplementation((event: string, handler: (...arguments_: unknown[]) => void) => {
-      handlers.set(event, handler);
-
-      if (event === 'empty') {
-        Promise.resolve().then(handler);
-      }
-    }),
-  };
-}
-
-vi.mock('@db/redis.client', () => ({
-  iterateUniqueChatRecords: mockIterateUniqueChatRecords,
+vi.mock('@services/broadcast/broadcast.service', () => ({
+  broadcastStore: mockStore,
+  countBroadcastTargets: mockCountTargets,
+  startBroadcast: mockStartBroadcast,
+  wakeBroadcastWorker: mockWake,
 }));
 
-/**
- * Makes the batched read yield the given batches.
- * @param batches - The chat session batches in scan order
- */
-function chatBatches(...batches: unknown[][]) {
-  mockIterateUniqueChatRecords.mockImplementation(async function* scan() {
-    yield* batches;
-  });
-}
+vi.mock('@bot/creator', () => ({ creatorId: 42, logsChat: -100_777 }));
 
-vi.mock('@utils/logger.util', () => ({ logger: { info: vi.fn(), error: vi.fn() } }));
+vi.mock('@shared/config', () => ({ environmentConfig: mockConfig }));
 
-vi.mock('@utils/error-handler.util', () => ({ handleError: mockHandleError }));
+vi.mock('@message', () => ({ getUpdatesMessage: vi.fn(() => 'updates message') }));
 
-vi.mock('@message', () => ({
-  getSuccessfulMessage: mockGetSuccessfulMessage,
-  getUpdateMessage: mockGetUpdateMessage,
-  getUpdatesMessage: mockGetUpdatesMessage,
-}));
+vi.mock('@utils/error-handler.util', () => ({ handleError: vi.fn() }));
 
-vi.mock('bottleneck', () => ({
-  default: mockBottleneckConstructor,
-}));
+const BOT_ID = 1001;
 
-// ---------------------------------------------------------------------------
-// Context factory
-// ---------------------------------------------------------------------------
-
-const createMockContext = (sessionOverrides?: Record<string, unknown>) =>
+const createContext = ({ chatId = 42, chatType = 'private', fromId = 42, session = {} as Record<string, unknown> } = {}) =>
   ({
-    msg: { text: 'Test update message', entities: [], message_id: 1 },
-    chat: { id: 12_345 },
-    from: { id: 123 },
-    session: { step: 'idle', updatesText: '', textEntities: undefined, ...sessionOverrides },
-    reply: vi.fn().mockResolvedValue({ message_id: 1 }),
-    // eslint-disable-next-line unicorn/no-useless-undefined
-    replyWithChatAction: vi.fn().mockResolvedValue(undefined),
+    chat: { id: chatId, type: chatType },
+    from: { id: fromId },
+    me: { id: BOT_ID },
+    msg: { text: 'Hello all', entities: [{ type: 'bold', offset: 0, length: 5 }] },
+    session: { step: 'idle', ...session },
+    reply: vi.fn().mockResolvedValue({}),
+    replyWithChatAction: vi.fn().mockResolvedValue(true),
+    i18n: { getLocale: vi.fn().mockResolvedValue('uk') },
     t: vi.fn((key: string, parameters?: unknown) => (parameters ? `${key}:${JSON.stringify(parameters)}` : key)),
-    api: {
-      sendMessage: vi.fn().mockResolvedValue({ message_id: 2 }),
-    },
-    match: undefined,
   }) as any;
 
-// ---------------------------------------------------------------------------
-// Test suite
-// ---------------------------------------------------------------------------
+const draft = (step: string) => ({ step, updatesText: 'Hello all', textEntities: [], updatesTargetCount: 3 });
 
 describe('UpdatesCommand', () => {
   let command: UpdatesCommand;
 
   beforeEach(() => {
     vi.resetAllMocks();
-
-    // Re-apply default implementations after resetAllMocks() clears them.
-    mockBottleneckConstructor.mockImplementation(createBottleneckInstance);
-    chatBatches([]);
-    mockGetSuccessfulMessage.mockReturnValue('success');
-    mockGetUpdateMessage.mockReturnValue('update message');
-    mockGetUpdatesMessage.mockReturnValue('updates message');
-
+    mockConfig.ENV = 'local';
+    mockConfig.DISABLE_LOGS_CHAT = false;
+    mockCountTargets.mockResolvedValue(3);
+    mockStartBroadcast.mockResolvedValue({ result: 'started', total: 3 });
     command = new UpdatesCommand();
+    command.initMenu();
   });
-
-  // -------------------------------------------------------------------------
-  // initMenu
-  // -------------------------------------------------------------------------
-
-  describe('initMenu', () => {
-    describe('positive cases', () => {
-      it('should return a truthy Menu object', () => {
-        const menu = command.initMenu();
-
-        expect(menu).toBeDefined();
-        expect(menu).not.toBeNull();
-      });
-
-      it('should set the internal menu property to the returned value', () => {
-        const menu = command.initMenu();
-
-        expect(menu).toBe(command['menu']);
-      });
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // initialization
-  // -------------------------------------------------------------------------
 
   describe('initialization', () => {
-    describe('positive cases', () => {
-      it('should return a function', () => {
-        expect(typeof command.initialization()).toBe('function');
-      });
+    it('should ask for the text in the creator private chat', async () => {
+      const context = createContext();
 
-      it('should set session step to confirmation and reply with the updates message', async () => {
-        const handler = command.initialization();
-        const context = createMockContext();
+      await command.initialization()(context);
 
-        await handler(context);
+      expect(context.session.step).toBe('confirmation');
+      expect(context.reply).toHaveBeenCalledWith('updates message', { parse_mode: 'HTML' });
+    });
 
-        expect(context.session.step).toBe('confirmation');
-        expect(context.reply).toHaveBeenCalledWith('updates message', { parse_mode: 'HTML' });
-      });
+    it('should do nothing in a group, even for the creator', async () => {
+      const context = createContext({ chatId: -500, chatType: 'supergroup' });
+
+      await command.initialization()(context);
+
+      expect(context.session.step).toBe('idle');
+      expect(context.reply).not.toHaveBeenCalled();
     });
   });
-
-  // -------------------------------------------------------------------------
-  // confirmation
-  // -------------------------------------------------------------------------
 
   describe('confirmation', () => {
-    describe('positive cases', () => {
-      it('should return a function', () => {
-        expect(typeof command.confirmation()).toBe('function');
-      });
+    it('should save the draft, show the count and the menu', async () => {
+      const context = createContext({ session: { step: 'confirmation' } });
 
-      it('should call the middleware logic (sets step to messageSending)', async () => {
-        const context = createMockContext();
-        const bound = command.confirmation();
+      await command.confirmation()(context);
 
-        await bound(context);
+      expect(context.session).toMatchObject({ step: 'messageSending', updatesText: 'Hello all', updatesTargetCount: 3 });
+      expect(context.reply).toHaveBeenCalledWith('updates-confirmation\nupdates-total-chats:{"count":3}');
+      expect(context.reply).toHaveBeenCalledWith('Hello all', expect.objectContaining({ reply_markup: expect.anything() }));
+      expect(mockStartBroadcast).not.toHaveBeenCalled();
+    });
 
-        expect(context.session.step).toBe('messageSending');
-      });
+    it('should not count or show a menu outside the creator private chat', async () => {
+      const context = createContext({ chatId: -500, chatType: 'supergroup', session: { step: 'confirmation' } });
+
+      await command.confirmation()(context);
+
+      expect(mockCountTargets).not.toHaveBeenCalled();
+      expect(context.session.step).toBe('idle');
     });
   });
 
-  // -------------------------------------------------------------------------
-  // middleware
-  // -------------------------------------------------------------------------
+  describe('messageSendingStep', () => {
+    it('should ask a second time before a live broadcast and start nothing', async () => {
+      const context = createContext({ session: draft('messageSending') });
 
-  describe('middleware', () => {
-    describe('positive cases', () => {
-      it('should set session step to messageSending and copy the text', async () => {
-        const context = createMockContext();
+      await command.messageSendingStep(context, 'live');
 
-        await command.middleware(context);
+      expect(mockStartBroadcast).not.toHaveBeenCalled();
+      expect(context.session.step).toBe('liveConfirmation');
 
-        expect(context.session.step).toBe('messageSending');
-        expect(context.session.updatesText).toBe('Test update message');
-      });
+      expect(context.reply).toHaveBeenCalledWith(
+        'updates-live-question:{"count":3}',
+        expect.objectContaining({ reply_markup: expect.anything() }),
+      );
+    });
 
-      it('should assign textEntities from msg.entities when defined', async () => {
-        const entities = [{ type: 'bold', offset: 0, length: 4 }];
-        const context = createMockContext();
+    it('should start a live broadcast after the second confirmation', async () => {
+      const context = createContext({ session: draft('liveConfirmation') });
 
-        context.msg.entities = entities;
+      await command.messageSendingStep(context, 'live-yes');
 
-        await command.middleware(context);
+      expect(mockStartBroadcast).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: 'live', botId: BOT_ID, creatorChatId: 42, text: 'Hello all', locale: 'uk' }),
+      );
 
-        expect(context.session.textEntities).toEqual(entities);
-      });
+      expect(context.session).toMatchObject({ step: 'idle', updatesText: undefined });
+      expect(context.reply).toHaveBeenCalledWith('updates-started:{"mode":"live","total":3}');
+      expect(mockWake).toHaveBeenCalledOnce();
+    });
 
-      it('should set textEntities to undefined when msg.entities is absent', async () => {
-        const context = createMockContext();
+    it('should not start a live broadcast from the first menu', async () => {
+      const context = createContext({ session: draft('messageSending') });
 
-        context.msg = { text: 'hello', entities: undefined, message_id: 1 };
+      await command.messageSendingStep(context, 'live-yes');
 
-        await command.middleware(context);
+      expect(mockStartBroadcast).not.toHaveBeenCalled();
+    });
 
-        expect(context.session.textEntities).toBeUndefined();
-      });
+    it('should start nothing on a second press after a start', async () => {
+      const context = createContext({ session: draft('liveConfirmation') });
 
-      it('should include the filtered session count in the reply', async () => {
-        const sessions = [
-          { id: '1', payload: { chatType: 'supergroup', botRemoved: false } },
-          { id: '2', payload: { chatType: 'private', botRemoved: false } },
-          { id: '3', payload: { chatType: 'group', botRemoved: false } }, // filtered out
-          { id: '4', payload: { chatType: 'supergroup', botRemoved: true } }, // filtered out
-        ];
+      await command.messageSendingStep(context, 'live-yes');
+      await command.messageSendingStep(context, 'live-yes');
+      await command.messageSendingStep(context, 'test');
 
-        chatBatches(sessions.slice(0, 2), sessions.slice(2));
+      expect(mockStartBroadcast).toHaveBeenCalledOnce();
+    });
 
-        const context = createMockContext();
+    it('should start nothing outside the creator private chat', async () => {
+      const context = createContext({ chatId: -500, chatType: 'supergroup', session: draft('liveConfirmation') });
 
-        await command.middleware(context);
+      await command.messageSendingStep(context, 'live-yes');
 
-        expect(context.reply).toHaveBeenCalledWith('updates-confirmation\nupdates-total-chats:{"count":2}');
-      });
+      expect(mockStartBroadcast).not.toHaveBeenCalled();
+    });
 
-      it('should reply with the user input text via the menu', async () => {
-        const context = createMockContext();
+    it.each(['test', 'dry'] as const)('should start a %s run at once', async (mode) => {
+      const context = createContext({ session: draft('messageSending') });
 
-        await command.middleware(context);
+      await command.messageSendingStep(context, mode);
 
-        expect(context.reply).toHaveBeenCalledWith('Test update message', expect.objectContaining({ reply_markup: command['menu'] }));
-      });
+      expect(mockStartBroadcast).toHaveBeenCalledWith(expect.objectContaining({ mode }));
+    });
 
-      it('should reply with an empty string when msg.text is undefined', async () => {
-        const context = createMockContext();
+    it('should cancel and clear the draft', async () => {
+      const context = createContext({ session: draft('liveConfirmation') });
 
-        context.msg = { text: undefined, entities: undefined, message_id: 1 };
+      await command.messageSendingStep(context, 'cancel');
 
-        await command.middleware(context);
+      expect(mockStartBroadcast).not.toHaveBeenCalled();
+      expect(context.session).toMatchObject({ step: 'idle', updatesText: undefined });
+      expect(context.reply).toHaveBeenCalledWith('updates-cancelled');
+    });
 
-        expect(context.reply).toHaveBeenCalledWith('', expect.anything());
-      });
+    it('should tell when a broadcast already runs', async () => {
+      mockStartBroadcast.mockResolvedValue({ result: 'busy' });
+      const context = createContext({ session: draft('messageSending') });
+
+      await command.messageSendingStep(context, 'dry');
+
+      expect(context.reply).toHaveBeenCalledWith('updates-already-running');
+      expect(mockWake).not.toHaveBeenCalled();
+    });
+
+    it('should tell when the start failed', async () => {
+      mockStartBroadcast.mockResolvedValue({ result: 'failed', error: new Error('x') });
+      const context = createContext({ session: draft('messageSending') });
+
+      await command.messageSendingStep(context, 'dry');
+
+      expect(context.reply).toHaveBeenCalledWith('updates-prepare-failed');
     });
   });
 
-  // -------------------------------------------------------------------------
-  // messageSending
-  // -------------------------------------------------------------------------
-
-  describe('messageSending', () => {
-    describe('cancel path', () => {
-      it('should reply with updates-cancelled and reset step to idle', async () => {
-        const handler = command.messageSending();
-        const context = { ...createMockContext(), match: 'cancel' };
-
-        await handler(context);
-
-        expect(context.reply).toHaveBeenCalledWith('updates-cancelled');
-        expect(context.session.step).toBe('idle');
-      });
+  describe('getTestTargets', () => {
+    it('should use only the creator private chat outside production', () => {
+      expect(getTestTargets()).toEqual({ supergroup: [], private: ['42'] });
     });
 
-    describe('approve path', () => {
-      it('should read the chats once and set step to idle', async () => {
-        const sessions = [
-          { id: '1', payload: { chatType: 'supergroup', botRemoved: false } },
-          { id: '2', payload: { chatType: 'private', botRemoved: false } },
-        ];
+    it('should add the logs chat on production', () => {
+      mockConfig.ENV = 'production';
 
-        chatBatches(sessions);
+      expect(getTestTargets()).toEqual({ supergroup: ['-100777'], private: ['42'] });
+    });
 
-        const handler = command.messageSending();
+    it('should not add the logs chat when it is switched off', () => {
+      mockConfig.ENV = 'production';
+      mockConfig.DISABLE_LOGS_CHAT = true;
 
-        const context = {
-          ...createMockContext({ updatesText: 'msg', textEntities: undefined }),
-          match: 'approve',
-        };
-
-        await handler(context);
-
-        expect(mockIterateUniqueChatRecords).toHaveBeenCalledOnce();
-        expect(context.session.step).toBe('idle');
-      });
-
-      it('should send messages only to active supergroup and private sessions', async () => {
-        const sessions = [
-          { id: '10', payload: { chatType: 'supergroup', botRemoved: false } },
-          { id: '20', payload: { chatType: 'private', botRemoved: false } },
-          { id: '30', payload: { chatType: 'group', botRemoved: false } }, // filtered
-          { id: '40', payload: { chatType: 'supergroup', botRemoved: true } }, // filtered
-        ];
-
-        chatBatches(sessions);
-
-        const handler = command.messageSending();
-
-        const context = {
-          ...createMockContext({ updatesText: 'hello', textEntities: undefined }),
-          match: 'approve',
-        };
-
-        await handler(context);
-
-        expect(context.api.sendMessage).toHaveBeenCalledTimes(2);
-        expect(context.api.sendMessage).toHaveBeenCalledWith('10', 'hello', { entities: undefined });
-        expect(context.api.sendMessage).toHaveBeenCalledWith('20', 'hello', { entities: undefined });
-      });
-
-      it('should send to all supergroups before private chats, in scan order', async () => {
-        chatBatches(
-          [
-            { id: '1', payload: { chatType: 'private', botRemoved: false } },
-            { id: '2', payload: { chatType: 'supergroup', botRemoved: false } },
-          ],
-          [
-            { id: '3', payload: { chatType: 'private', botRemoved: false } },
-            { id: '4', payload: { chatType: 'supergroup', botRemoved: false } },
-          ],
-        );
-
-        const handler = command.messageSending();
-        const context = { ...createMockContext({ updatesText: 'hi', textEntities: undefined }), match: 'approve' };
-
-        await handler(context);
-
-        expect(context.api.sendMessage.mock.calls.map((call: unknown[]) => call[0])).toEqual(['2', '4', '1', '3']);
-      });
+      expect(getTestTargets()).toEqual({ supergroup: [], private: ['42'] });
     });
   });
 
-  // -------------------------------------------------------------------------
-  // bulkSending
-  // -------------------------------------------------------------------------
+  describe('control commands', () => {
+    it('should report no broadcast for a job of another bot', async () => {
+      mockStore.getJob.mockResolvedValue({ id: 'j', botId: 999 });
+      const context = createContext();
 
-  describe('bulkSending', () => {
-    describe('positive cases', () => {
-      it('should resolve with an empty chat list', async () => {
-        const context = createMockContext({ updatesText: 'hi', textEntities: undefined });
+      await command.status(context);
 
-        await expect(command.bulkSending(context, [], 'supergroup')).resolves.toBeUndefined();
-      });
+      expect(context.reply).toHaveBeenCalledWith('updates-no-job');
+    });
 
-      it('should call sendMessage for each chat id', async () => {
-        const context = createMockContext({ updatesText: 'broadcast', textEntities: undefined });
+    it('should cancel a job of this bot and wake the worker', async () => {
+      mockStore.getJob.mockResolvedValue({ id: 'j', botId: BOT_ID });
+      mockStore.cancel.mockResolvedValue(true);
+      const context = createContext();
 
-        await command.bulkSending(context, ['100', '200'], 'supergroup');
+      await command.cancel(context);
 
-        expect(context.api.sendMessage).toHaveBeenCalledTimes(2);
-        expect(context.api.sendMessage).toHaveBeenCalledWith('100', 'broadcast', { entities: undefined });
-        expect(context.api.sendMessage).toHaveBeenCalledWith('200', 'broadcast', { entities: undefined });
-      });
+      expect(mockStore.cancel).toHaveBeenCalledWith('j', BOT_ID);
+      expect(context.reply).toHaveBeenCalledWith('updates-cancel-requested');
+      expect(mockWake).toHaveBeenCalledOnce();
+    });
 
-      it('should use empty string when updatesText is undefined', async () => {
-        const context = createMockContext({ updatesText: undefined, textEntities: undefined });
+    it('should resume only a paused job', async () => {
+      mockStore.getJob.mockResolvedValue({ id: 'j', botId: BOT_ID });
+      mockStore.resume.mockResolvedValue(false);
+      const context = createContext();
 
-        await command.bulkSending(context, ['300'], 'private');
+      await command.resume(context);
 
-        expect(context.api.sendMessage).toHaveBeenCalledWith('300', '', { entities: undefined });
-      });
+      expect(context.reply).toHaveBeenCalledWith('updates-not-paused');
+      expect(mockWake).not.toHaveBeenCalled();
+    });
 
-      it('should pass entities when textEntities is defined', async () => {
-        const entities = [{ type: 'bold', offset: 0, length: 4 }];
-        const context = createMockContext({ updatesText: 'bold text', textEntities: entities });
+    it('should ignore control commands outside the creator private chat', async () => {
+      const context = createContext({ chatId: -500, chatType: 'supergroup' });
 
-        await command.bulkSending(context, ['400'], 'supergroup');
+      await command.cancel(context);
+      await command.status(context);
+      await command.resume(context);
 
-        expect(context.api.sendMessage).toHaveBeenCalledWith('400', 'bold text', { entities });
-      });
-
-      it('should reply with the success message after sending', async () => {
-        const context = createMockContext({ updatesText: 'done', textEntities: undefined });
-
-        await command.bulkSending(context, ['500'], 'supergroup');
-
-        expect(context.reply).toHaveBeenCalledWith('success');
-      });
+      expect(mockStore.getJob).not.toHaveBeenCalled();
     });
   });
 });
