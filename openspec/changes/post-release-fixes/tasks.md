@@ -24,7 +24,7 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run `npm run lint` (ESLint, `tsc`, tests) and `openspec validate post-release-fixes`, and verify both pass
+- [x] 5.1 Run `npm run lint` (ESLint, `tsc`, tests) and `openspec validate post-release-fixes`, and verify both pass
 
 ## Workflow follow-up
 
