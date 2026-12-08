@@ -6,42 +6,54 @@
 
 ## Decisions (owner, 2026-12-08)
 
-Durable job in Redis; 5 messages per second; after a crash during a send, skip that one chat (at-most-once); live, test and dry-run modes.
+Durable job in Redis; 5 messages per second; after a crash during a send, skip that one chat (at-most-once); live, test and dry-run modes; plan review by a subagent and Codex (findings folded in below).
 
 ## Redis keys
 
-All under `broadcast:`, which no session selector matches. Every key gets `EXPIRE` 3 days when the job is created.
+All under `broadcast:`, which no session selector matches.
 
 | Key | Type | Content |
 |---|---|---|
-| `broadcast:job` | hash | `id`, `botId`, `mode` (`live`, `test`, `dry`), `status` (`preparing`, `running`, `cancelled`), `creatorChatId`, `text`, `entities` (JSON), `total`, `sent`, `blocked`, `failed`, `unknown`, `startedAt`, `nextReportAt` |
+| `broadcast:job` | hash | `id`, `botId`, `mode` (`live`, `test`, `dry`), `status` (`preparing`, `running`, `paused`, `cancelled`), `creatorChatId`, `text`, `entities` (JSON), `inflight` (chat id or empty), `total`, `sent`, `blocked`, `failed`, `unknown`, `startedAt`, `heartbeatAt`, `nextReportAt` |
 | `broadcast:queue:supergroup` | list | chat ids |
 | `broadcast:queue:private` | list | chat ids |
-| `broadcast:inflight` | list | the one chat id being sent |
-| `broadcast:lock` | string | lease owner id, `PX 60000` |
+| `broadcast:lock` | string | lease owner (process id), `PX 60000` |
+
+Every write that the worker or the command makes after creation runs in one Lua script that first checks `GET broadcast:lock == <me>` and `HGET broadcast:job id == <jobId>`, and refreshes `EXPIRE 1 day` on the three job keys. A process that lost the lease therefore cannot change the job, and keys of an active job do not expire; an abandoned job disappears one day after its last step.
+
+## Lease
+
+- `SET broadcast:lock <processId> NX PX 60000`; renewal every 20 s with a value-checked `PEXPIRE` script; release with a value-checked `DEL` script. A failed renewal stops the worker before its next send.
+- The lease guards preparation as well as sending: the approve handler takes it before it creates the job and keeps it until the job is `running`.
+- Fencing for the send itself: the worker takes the next chat with the lease-checked script immediately before the send, and the broadcast `Api` uses `timeoutSeconds: 20`. A send therefore ends at least 40 s before a lost lease can pass to another process.
+- While a job exists and this process does not hold the lease, the worker tries to take it every 30 s (a new task takes over within about 1.5 min after the old one died).
 
 ## Flow
 
-1. Confirmation menu: "Send to all (N) ✅", "Test: me and logs chat 🧪", "Dry run 🔍", "Cancel ⛔️". The text and entities come from the creator's session, as today.
-2. Create: `HSETNX broadcast:job id <uuid>`; 0 means a job exists → reply "already running" and stop. Then `HSET` the fields with `status preparing` and `EXPIRE`. Fill the queues: live from the batched SCAN read (supergroups and private chats, bot not removed, each chat once); test with the creator's chat id (private queue) and the logs chat id (supergroup queue); dry from the same SCAN as live. `RPUSH` in chunks of 1000. Set `total`, then `status running`, reply "started" with the total, and wake the worker. Nothing sends while `status` is `preparing`.
-3. Worker (`BroadcastWorker`, one per process): started in `src/bot/index.ts` after `bot.init()` with a dedicated `Api` (same token) that uses `@grammyjs/auto-retry` `{ maxRetryAttempts: 5, maxDelaySeconds: 600, rethrowHttpErrors: true, rethrowInternalServerErrors: true }`. It runs when woken and once on startup; it is never awaited by an update handler.
-   - Read the job. No job → idle. `botId` differs from this bot → idle and log. `status preparing` on startup → delete all keys, tell the creator nothing was sent.
-   - Take the lease: `SET broadcast:lock <processId> NX PX 60000`; fail → idle (another process sends). Renew every 20 s with a Lua script that checks the value; a failed renewal sets the stop flag.
-   - Startup: if `broadcast:inflight` is not empty, `HINCRBY unknown 1` and delete it (skip, at-most-once). Tell the creator that the job resumes and how many chats are left.
-   - Loop while not stopped: read `status`; `cancelled` → finish. `LMOVE queue:supergroup inflight LEFT RIGHT`, or from `queue:private` when the first is empty; both empty → finish. Send (skipped in `dry`). Then `MULTI: DEL inflight; HINCRBY <outcome> 1`. Report progress when `sent+blocked+failed+unknown` passes `nextReportAt` (every 10 % of `total`). Wait so that sends start at least 200 ms apart.
-   - Finish: summary to the creator (mode, sent, blocked, failed, unknown, duration; dry run adds the time a live run would take: total × 0.2 s), delete all keys, release the lease with a value-checked Lua `DEL`.
-4. Outcomes: success → `sent`; `GrammyError` 403 → `blocked`; 400 with `parameters.migrate_to_chat_id` → one send to the new id, its outcome counts; other 400 → `blocked` when the description says the chat is not found, else `failed`; 429 after the retries and every other error → `failed`. A network error is not retried, because the first request may have reached Telegram.
-5. `/updates_status`: counters, queue lengths, mode, start time; "no broadcast" without a job. `/updates_cancel`: `MULTI: HSET status cancelled; DEL queue:supergroup queue:private`; the worker finishes after its current send. With no worker running (no lease), cancel also deletes the job and replies with the summary.
-6. SIGTERM/SIGINT: `index.ts` calls `worker.stop()` next to `runner.stop()`; the loop ends after the current send and releases the lease; the queue stays for the next task.
+1. The flow works only in the creator's private chat (`chat.id === creatorId`). Confirmation menu: "Send to all (N) ✅", "Test 🧪", "Dry run 🔍", "Cancel ⛔️". "Send to all" opens a second menu: "Yes, send to all N chats" / "No". The text and entities come from the creator's session.
+2. Create (approve handler): take the lease, else reply "a broadcast is running or finishing" and stop. `HSETNX broadcast:job id <uuid>`; 0 → reply "already running", release the lease, stop. Write the fields with `status preparing`. Fill the queues in chunks of 1000 with the lease-checked script:
+   - live and dry: the batched SCAN read, supergroups and private chats where the bot is not removed, each chat once;
+   - test: the creator's private chat (`creatorId`), and the logs chat only when `ENV` is `production` and `DISABLE_LOGS_CHAT` is off.
+   Set `total` and `status running`, release the lease, reply "started" with the total, and wake the worker. Any error during preparation deletes the job keys, releases the lease and tells the creator nothing was sent.
+3. Worker (`BroadcastWorker`, one per process), started in `src/bot/index.ts` after `bot.init()` with a dedicated `Api(token, { timeoutSeconds: 20 })`. Its entry points (startup, wake, timers) catch and log every error; nothing reaches an unhandled rejection.
+   - No job → idle. `botId` differs → idle, log once. Take the lease, else retry in 30 s.
+   - `preparing` with the lease free: the preparing process died → delete the keys, tell the creator nothing was sent.
+   - `running` with `heartbeatAt` older than 15 min: set `paused`, tell the creator the broadcast stopped at that time with the counts, and wait for `/updates_resume` or `/updates_cancel`. Release the lease. This stops a stale broadcast from resuming on its own.
+   - `inflight` not empty: count it as `unknown` and clear it (at-most-once). Tell the creator the job resumes and how many chats are left.
+   - Loop while the worker holds the lease and is not stopped: one lease-checked script reads `status`, `mode` and `id`; anything but `running` with a mode in `live|test|dry` and the expected id ends the loop. The same script pops the next id (supergroups first), writes it to `inflight` and `heartbeatAt`. No id → finish. Send (dry: no call). Record the outcome with the lease-checked script (clear `inflight`, `HINCRBY`). Report progress every 10 % of `total`. Live and test sends start at least 200 ms apart; dry run has no pause.
+   - Finish (`running` with empty queues, or `cancelled`): summary to the creator (mode, sent, blocked, failed, unknown, duration; dry run adds total × 0.2 s as the time a live run takes), delete the keys, release the lease.
+4. Outcomes: success → `sent`. 429 → wait `retry_after` (an interruptible sleep, at most 60 s per wait; the lease timer keeps renewing) and retry the same chat, up to 5 times, then `failed`. 403, and 400 "chat not found" → `blocked`. Other 400, 5xx and network errors → `failed`, never retried, because a request may have reached Telegram.
+5. Commands, creator's private chat only, acting only on a job with this bot's id: `/updates_status` (counters, queue lengths, mode, start time, state); `/updates_cancel` (set `cancelled`, delete the queues; the lease holder finishes; with the lease free the command takes it and finishes itself); `/updates_resume` (a `paused` job → `running`, heartbeat now, wake).
+6. SIGTERM/SIGINT: `index.ts` calls `worker.stop()` next to `runner.stop()`. Stop interrupts any sleep, clears the timers, lets the current send end (at most 20 s), and releases the lease; the queue stays.
 
 ## Safety against accidental sends
 
-- Jobs are created only by the approve button in the creator-only composer, after the confirmation with the count.
-- `sendMessage` is reached only through the worker's sender; the dry-run sender has no `Api` at all.
-- A job runs only in the bot whose id created it, so a local or stage bot pointed at another Redis sends nothing.
-- `preparing` never sends; an interrupted prepare is deleted on startup.
-- Keys expire after 3 days, so a forgotten job cannot resume weeks later.
-- Tests assert: no `sendMessage` without approve; none in dry run; test mode sends to exactly two chats; a crash at every step of a run sends no chat twice.
+- Jobs start only from the creator's private chat, after a count and a second confirmation for live.
+- `sendMessage` is reached only through the worker's live sender; dry run has no `Api`; a mode outside the white list ends the loop.
+- A job runs only in the bot whose id created it; status and cancel check the id too, so a stage or local bot on another Redis cannot touch a production job.
+- `preparing` never sends; a job not touched for 15 min pauses instead of resuming; keys expire one day after the last step.
+- Lease-checked scripts and the 20 s send timeout keep two processes from sending in parallel.
+- Tests assert: no `sendMessage` without the second confirmation; none in dry run; test mode reaches exactly the creator's private chat (and the logs chat on production); a crash at any step sends no chat twice; stale jobs pause.
 
 ## Rollout safety
 
@@ -50,8 +62,8 @@ All under `broadcast:`, which no session selector matches. Every key gets `EXPIR
 
 ## Testing
 
-- Unit: outcome classifier; the store against an in-memory fake of the used Redis commands.
-- Integration (`tests/integration/broadcast.int.spec.ts`, runs when `REDIS_TEST_URL` is set; local Redis 7 in Docker): the same suite against real Redis; crash at random steps (about 50 runs, 300 fake chats each) then resume, asserting each chat at most once and at most one unknown per crash; two workers share one job and only one sends; lease renewal failure stops the worker; SIGTERM stops within 2 s and keeps the queue.
+- Unit: outcome classifier; the command with a mocked store (menus, second confirmation, private-chat check).
+- Integration (`tests/integration/broadcast.int.spec.ts`, runs only when `REDIS_TEST_URL` is set; local Redis 7 in Docker): store and worker against real Redis with a fake `Api`; crash at random steps (about 50 runs, 300 fake chats each) then resume, asserting each chat at most once and at most one unknown per crash; two workers, only one sends; restart while the old lease lives (takeover after expiry); lease loss stops sending; stale job pauses; preparation error and preparation crash; job deleted mid-loop; unknown mode; cancel from another bot id; SIGTERM during a 429 wait stops within 2 s and keeps the queue.
 - Stage: dry run; live run to the stage chats; stop the stage task mid-run and check the resume.
 - Production: dry run (counts and time), then a test run (creator and logs chat). The live production broadcast stays the creator's decision.
 
@@ -64,5 +76,6 @@ All under `broadcast:`, which no session selector matches. Every key gets `EXPIR
 ## Risks
 
 - The worker shares the bot's Telegram rate limit: 5/s leaves about 25/s for moderation.
-- A Redis failover can lose the last writes: a few chats may get a duplicate or the tail is replayed. Accepted on a single ElastiCache node.
+- A Redis failover or restore that loses the last writes can replay a few chats. The production node has no automatic failover; this sits outside what the bot can prevent.
+- `@grammyjs/auto-retry` is not used: its waits can outlast the lease, and our own retry keeps the lease check in front of each send.
 - Chats that join during the broadcast are not in the snapshot.

@@ -31,31 +31,43 @@ The confirmation menu SHALL offer live, test and dry-run modes and cancel. Live 
 
 #### Scenario: Test audience
 - **WHEN** the creator starts a test run
-- **THEN** only the creator's private chat and the logs chat receive the message
+- **THEN** only the creator's private chat receives the message, and on production also the logs chat
+
+#### Scenario: Live needs a second confirmation
+- **WHEN** the creator presses "Send to all"
+- **THEN** the bot asks again with the number of chats and starts nothing until the creator confirms
+
+#### Scenario: Outside the creator's private chat
+- **WHEN** the broadcast flow runs in any chat other than the creator's private chat
+- **THEN** no job starts
 
 ### Requirement: Resume after restart
 The job SHALL survive a restart or deploy. On startup the worker SHALL continue a running job from the queue. A chat whose send was in progress during a crash SHALL be skipped and counted as unknown, so no chat receives the message twice.
+
+#### Scenario: Stale job
+- **WHEN** the bot starts and finds a running job whose last step is older than 15 minutes
+- **THEN** it sets the job to paused, sends nothing, and asks the creator to resume or cancel
 
 #### Scenario: Deploy during a broadcast
 - **WHEN** the bot task stops and a new task starts during a broadcast
 - **THEN** the new task tells the creator it resumes, sends to the chats left in the queue, and no chat receives the message twice
 
 ### Requirement: One sender
-Only the process that holds the broadcast lease SHALL send. The worker SHALL renew the lease while it runs and SHALL stop sending when it cannot renew it.
+Only the process that holds the broadcast lease SHALL prepare a job, change it or send. The worker SHALL renew the lease while it runs, SHALL stop sending when it cannot renew it, and SHALL try to take a free lease while a job exists.
 
 #### Scenario: Two bot processes
 - **WHEN** two processes run against the same Redis during a broadcast
 - **THEN** only one of them sends
 
 ### Requirement: Pace and delivery errors
-The worker SHALL send at most 5 messages per second. It SHALL retry a 429 after `retry_after`, skip and count a chat that blocked or removed the bot or no longer exists, send once to `migrate_to_chat_id` when a group moved to a supergroup, and count other errors as failed without retrying a network error.
+The worker SHALL send at most 5 messages per second. It SHALL retry a 429 after `retry_after` up to 5 times, skip and count a chat that blocked or removed the bot or no longer exists, and count other errors as failed without retrying them.
 
 #### Scenario: Bot blocked
 - **WHEN** a chat returns 403
 - **THEN** the worker counts it as blocked and continues with the next chat
 
 ### Requirement: Control and progress
-The creator SHALL be able to see the progress with `/updates_status` and stop the job with `/updates_cancel` while the job runs. The worker SHALL report progress to the creator about every 10 % and a summary at the end with sent, blocked, failed and unknown counts.
+The creator SHALL be able to see the progress with `/updates_status`, stop the job with `/updates_cancel` and continue a paused job with `/updates_resume`. These commands SHALL act only on a job of the same bot. The worker SHALL report progress to the creator about every 10 % and a summary at the end with sent, blocked, failed and unknown counts.
 
 #### Scenario: Cancel
 - **WHEN** the creator sends `/updates_cancel` during a broadcast
