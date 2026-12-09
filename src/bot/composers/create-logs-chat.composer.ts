@@ -57,6 +57,7 @@ export const getCreateLogsChatComposer = () => {
       icon_color: iconColors.bittersweet,
     });
 
+    const pornOtherTopic = await context.createForumTopic('Porn Other', { icon_color: iconColors.bittersweet });
     const swindlersTopic = await context.createForumTopic('Swindlers', { icon_color: iconColors.salomie });
     const antiRussianTopic = await context.createForumTopic('Anti-Russian', { icon_color: iconColors.illusion });
     const strategicTopic = await context.createForumTopic('Strategic', { icon_color: iconColors.mayaBlue });
@@ -71,6 +72,7 @@ export const getCreateLogsChatComposer = () => {
 
     const topics = [
       pornTopic,
+      pornOtherTopic,
       swindlersTopic,
       antiRussianTopic,
       strategicTopic,
@@ -86,6 +88,7 @@ export const getCreateLogsChatComposer = () => {
 
     const resultLogsThreadIds = {
       PORN: pornTopic.message_thread_id,
+      PORN_OTHER: pornOtherTopic.message_thread_id,
       SWINDLERS: swindlersTopic.message_thread_id,
       ANTI_RUSSIAN: antiRussianTopic.message_thread_id,
       STRATEGIC: strategicTopic.message_thread_id, // WARN! Use only for errors, not for messages

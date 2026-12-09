@@ -3,6 +3,7 @@ import type { Chats, Supergroup, User } from 'grammy-testing';
 import { prepareBot } from 'grammy-testing';
 
 import axios from 'axios';
+import sharp from 'sharp';
 
 import { getNsfwFilterComposer } from '@bot/composers/messages/nsfw-filter.composer';
 import { i18n } from '@bot/i18n';
@@ -10,6 +11,7 @@ import { stateMiddleware } from '@bot/middleware/state.middleware';
 import { selfDestructedReply } from '@bot/plugins/self-destructed.plugin';
 import { disableLogsChatTransformer } from '@bot/transformers/disable-logs-chat.transformer';
 
+import { nsfwLogsDedup } from '@services/nsfw-logs-dedup.service';
 import { nsfwVerdictCache } from '@services/nsfw-verdict-cache.service';
 
 import type { GrammyContext } from '@app-types/context';
@@ -44,6 +46,8 @@ const { mockEnvironmentConfig } = vi.hoisted(() => ({
     PORT: '3000',
     BOT_TOKEN: 'test-token',
     DEBUG: false,
+    DISABLE_LOGS_CHAT: false,
+    NSFW_LOGS_TEXT_ONLY_CHAT_IDS: [] as number[],
   },
 }));
 
@@ -63,7 +67,7 @@ vi.mock('@bot/creator', () => ({
 }));
 
 vi.mock('@const/logs.const', () => ({
-  LOGS_CHAT_THREAD_IDS: { PORN: 5 },
+  LOGS_CHAT_THREAD_IDS: { PORN: 5, PORN_OTHER: 6 },
 }));
 
 vi.mock('@utils/error-handler.util', () => ({
@@ -88,11 +92,17 @@ vi.mock('@message', () => ({
   getDeleteNsfwMessage: vi.fn().mockReturnValue('nsfw-delete-message'),
   nsfwLogsStartMessage: '⚠️ NSFW detected',
   nsfwNotDeletedLogsMessage: 'The message was not deleted',
+  nsfwDenyListLogsMessage: 'Media hidden: deny list',
 }));
 
 vi.mock('@services/nsfw-verdict-cache.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   nsfwVerdictCache: { get: vi.fn(), set: vi.fn() },
+}));
+
+vi.mock('@services/nsfw-logs-dedup.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  nsfwLogsDedup: { claim: vi.fn(), confirm: vi.fn(), release: vi.fn() },
 }));
 
 vi.mock('@utils/video.util', () => ({
@@ -200,6 +210,7 @@ let user: User<GrammyContext>;
 let group: Supergroup<GrammyContext>;
 let photoState: unknown;
 let shouldFailDelete = false;
+let shouldFailMediaSend = false;
 let isLogsChatDisabled = false;
 
 const bot = new Bot<GrammyContext>('mock');
@@ -209,6 +220,8 @@ const { chatSession, mockChatSessionMiddleware } = mockChatSession({
     disableDeleteMessage: false,
   },
 });
+
+const findRequest = (method: string) => chats.outgoing.requests.find((request) => request.method === method);
 
 const { nsfwFilterComposer, nsfwVideoFilterComposer } = getNsfwFilterComposer({ nsfwTensorService: mockNsfwTensorService as any });
 
@@ -228,12 +241,21 @@ describe('nsfwFilterComposer', () => {
       context.state.photo = photoState as any;
 
       context.api.config.use((previous, method, payload, signal) => {
+        if (shouldFailMediaSend && method === 'sendPhoto') {
+          return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: wrong file' } as any);
+        }
+
         if (shouldFailDelete && method === 'deleteMessage') {
           return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: message to delete not found' } as any);
         }
 
         if (isLogsChatDisabled) {
           return disableLogsChatTransformer(previous, method, payload, signal);
+        }
+
+        if (method === 'sendPhoto') {
+          // The test server answers without a message; give the entry a message id for its link
+          return previous(method, payload, signal).then((response) => ({ ...response, result: { message_id: 77 } }) as any);
         }
 
         return previous(method, payload, signal);
@@ -261,7 +283,17 @@ describe('nsfwFilterComposer', () => {
     mockEnvironmentConfig.USE_SERVER = false;
     photoState = undefined;
     shouldFailDelete = false;
+    shouldFailMediaSend = false;
     isLogsChatDisabled = false;
+    mockEnvironmentConfig.DISABLE_LOGS_CHAT = false;
+    mockEnvironmentConfig.NSFW_LOGS_TEXT_ONLY_CHAT_IDS = [];
+
+    vi.mocked(nsfwLogsDedup.claim)
+      .mockReset()
+      .mockResolvedValue({ isRepeat: false, keys: ['key'] });
+
+    vi.mocked(nsfwLogsDedup.confirm).mockReset().mockResolvedValue();
+    vi.mocked(nsfwLogsDedup.release).mockReset().mockResolvedValue();
     vi.mocked(videoUtility.isContextWithVideo).mockReturnValue(false);
   });
 
@@ -729,6 +761,137 @@ describe('nsfwFilterComposer', () => {
       await user.sendText('test', { chat: group });
 
       expect(nsfwVerdictCache.get).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Logs-chat entry: topics, dedup, deny list
+  // -------------------------------------------------------------------------
+
+  describe('logs-chat entry', () => {
+    let patternImage: Buffer;
+    let flatImage: Buffer;
+
+    beforeAll(async () => {
+      const pixels = Buffer.alloc(64 * 64 * 3);
+
+      pixels.forEach((_value, index) => {
+        pixels[index] = (Math.floor(index / 3 / 8) * 37 + Math.floor(index / 3 / 64 / 8) * 91) % 256;
+      });
+
+      patternImage = await sharp(pixels, { raw: { width: 64, height: 64, channels: 3 } })
+        .png()
+        .toBuffer();
+
+      flatImage = await sharp(Buffer.alloc(64 * 64 * 3, 128), { raw: { width: 64, height: 64, channels: 3 } })
+        .png()
+        .toBuffer();
+    });
+
+    beforeEach(() => {
+      mockPredictVideo.mockResolvedValue(positiveResult);
+    });
+
+    it('posts a photo to the Porn topic with its hash and stores the link', async () => {
+      photoState = { ...testPhotoState, file: patternImage };
+
+      await user.sendText('test', { chat: group });
+
+      const entry = findRequest('sendPhoto');
+
+      expect(entry?.payload).toMatchObject({
+        message_thread_id: 5,
+        caption: expect.stringMatching(/media hash <code>[\da-f]{16}<\/code>/),
+      });
+
+      expect(nsfwLogsDedup.claim).toHaveBeenCalledWith('unique_photo', expect.stringMatching(/^[\da-f]{16}$/));
+      expect(nsfwLogsDedup.confirm).toHaveBeenCalledWith({ isRepeat: false, keys: ['key'] }, 'https://t.me/c/1111111111/5/77');
+    });
+
+    it('posts stickers and video notes to the Porn Other topic', async () => {
+      photoState = testStickerState;
+
+      await user.sendText('test', { chat: group });
+
+      expect(findRequest('sendSticker')?.payload).toMatchObject({ message_thread_id: 6 });
+
+      chats.clear();
+      photoState = testVideoNoteState;
+
+      await user.sendText('test', { chat: group });
+
+      expect(findRequest('sendVideoNote')?.payload).toMatchObject({ message_thread_id: 6 });
+    });
+
+    it('keys a video by its video file and posts it to the Porn topic', async () => {
+      photoState = testVideoStateWithFrames;
+
+      await user.sendText('test', { chat: group });
+
+      expect(nsfwLogsDedup.claim).toHaveBeenCalledWith('unique_video', null);
+      expect(findRequest('sendVideo')?.payload).toMatchObject({ message_thread_id: 5 });
+    });
+
+    it('posts a text entry with the hash and the first link for a repeat', async () => {
+      photoState = { ...testPhotoState, file: patternImage };
+      vi.mocked(nsfwLogsDedup.claim).mockResolvedValue({ isRepeat: true, firstLink: 'https://t.me/c/1/5/9', keys: [] });
+
+      await user.sendText('test', { chat: group });
+
+      expect(findRequest('sendPhoto')).toBeUndefined();
+
+      expect(findRequest('sendMessage')?.payload).toMatchObject({
+        message_thread_id: 5,
+        text: expect.stringMatching(/media hash <code>[\da-f]{16}<\/code>\nfirst: https:\/\/t\.me\/c\/1\/5\/9/),
+      });
+    });
+
+    it('uses only the file key for a flat image', async () => {
+      photoState = { ...testPhotoState, file: flatImage };
+
+      await user.sendText('test', { chat: group });
+
+      expect(nsfwLogsDedup.claim).toHaveBeenCalledWith('unique_photo', null);
+    });
+
+    it('releases the keys when the media send fails', async () => {
+      photoState = { ...testPhotoState, file: patternImage };
+      shouldFailMediaSend = true;
+
+      await user.sendText('test', { chat: group });
+
+      expect(nsfwLogsDedup.release).toHaveBeenCalledWith({ isRepeat: false, keys: ['key'] });
+      expect(nsfwLogsDedup.confirm).not.toHaveBeenCalled();
+      expect(vi.mocked(handleError)).toHaveBeenCalledWith(expect.anything(), 'NSFW_LOGS_CHAT');
+    });
+
+    it('posts a text entry with the caption and no media for a deny-listed chat', async () => {
+      photoState = { ...testPhotoState, file: patternImage, caption: 'car <for> sale' };
+      mockEnvironmentConfig.NSFW_LOGS_TEXT_ONLY_CHAT_IDS = [group.id];
+
+      await user.sendText('test', { chat: group });
+
+      expect(findRequest('sendPhoto')).toBeUndefined();
+      expect(nsfwLogsDedup.claim).not.toHaveBeenCalled();
+
+      expect(findRequest('sendMessage')?.payload).toMatchObject({
+        message_thread_id: 5,
+        text: expect.stringContaining('car &lt;for&gt; sale'),
+      });
+
+      expect((findRequest('sendMessage')?.payload as { text: string }).text).toContain('Media hidden: deny list');
+      expect(chats.outgoing.getMethods()).toContain('deleteMessage');
+    });
+
+    it('posts nothing and writes no keys when DISABLE_LOGS_CHAT is on', async () => {
+      photoState = { ...testPhotoState, file: patternImage };
+      mockEnvironmentConfig.DISABLE_LOGS_CHAT = true;
+
+      await user.sendText('test', { chat: group });
+
+      expect(nsfwLogsDedup.claim).not.toHaveBeenCalled();
+      expect(findRequest('sendPhoto')).toBeUndefined();
+      expect(chats.outgoing.getMethods()).toContain('deleteMessage');
     });
   });
 });
