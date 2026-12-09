@@ -14,9 +14,42 @@ import { emptyFunction } from './empty-functions.util';
 import { logger } from './logger.util';
 import { optimizeWriteContextUtility } from './optimize-write-context.util';
 
-const REPEAT_LIMITED_REASONS = new Set(['API_DOWN']);
+const LOGS_CHAT_REPORT_REASON = 'LOGS_CHAT_REPORT';
+const REPEAT_LIMITED_REASONS = new Set(['API_DOWN', LOGS_CHAT_REPORT_REASON]);
 const REPEAT_WINDOW_MS = 60_000;
 const repeatState = new Map<string, { loggedAt: number; suppressed: number }>();
+
+const REPORTS_PER_WINDOW = 5;
+const reportTimes: number[] = [];
+const lastReportByMessage = new Map<string, number>();
+
+/**
+ * Logs-chat report limit: one report per error message and at most 5 reports per 60 s.
+ * @param message - error message the report is about
+ * @returns true when the report may be sent now
+ */
+const takeReportSlot = (message: string): boolean => {
+  const now = Date.now();
+
+  while (reportTimes.length > 0 && now - reportTimes[0] >= REPEAT_WINDOW_MS) {
+    reportTimes.shift();
+  }
+
+  for (const [key, sentAt] of lastReportByMessage) {
+    if (now - sentAt >= REPEAT_WINDOW_MS) {
+      lastReportByMessage.delete(key);
+    }
+  }
+
+  if (reportTimes.length >= REPORTS_PER_WINDOW || lastReportByMessage.has(message)) {
+    return false;
+  }
+
+  reportTimes.push(now);
+  lastReportByMessage.set(message, now);
+
+  return true;
+};
 
 /**
  * Handle single error with expected reason. Logs a compact line; `API_DOWN` at most once per minute.
@@ -91,7 +124,7 @@ export const wrapperErrorHandler =
 
       logger.error({ writeContext }, '*** FUNCTION-HANDLED ERROR CTX ***');
 
-      if (!environmentConfig.DEBUG && error instanceof Error) {
+      if (!environmentConfig.DEBUG && error instanceof Error && takeReportSlot(error.message)) {
         context.api
           .sendMessage(
             logsChat,
@@ -112,9 +145,9 @@ export const wrapperErrorHandler =
                 logsChat,
                 new InputFile(Buffer.from(JSON.stringify(writeContext, null, 2)), `ctx-${new Date().toISOString()}.json`),
               )
-              .catch(handleError),
+              .catch((reportError: unknown) => handleError(reportError, LOGS_CHAT_REPORT_REASON)),
           )
-          .catch(handleError);
+          .catch((reportError: unknown) => handleError(reportError, LOGS_CHAT_REPORT_REASON));
       }
 
       return next().catch(emptyFunction);
