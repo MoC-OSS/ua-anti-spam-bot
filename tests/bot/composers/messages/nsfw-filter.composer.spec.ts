@@ -211,6 +211,8 @@ let group: Supergroup<GrammyContext>;
 let photoState: unknown;
 let shouldFailDelete = false;
 let shouldFailMediaSend = false;
+let shouldFailLogsReply = false;
+const firstClaim = { isRepeat: false, keys: ['key'], token: 't' };
 let isLogsChatDisabled = false;
 
 const bot = new Bot<GrammyContext>('mock');
@@ -253,7 +255,11 @@ describe('nsfwFilterComposer', () => {
           return disableLogsChatTransformer(previous, method, payload, signal);
         }
 
-        if (method === 'sendPhoto') {
+        if (shouldFailLogsReply && method === 'sendMessage' && (payload as { reply_to_message_id?: number }).reply_to_message_id) {
+          return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: cannot parse entities' } as any);
+        }
+
+        if (['sendPhoto', 'sendVideo', 'sendSticker', 'sendVideoNote'].includes(method)) {
           // The test server answers without a message; give the entry a message id for its link
           return previous(method, payload, signal).then((response) => ({ ...response, result: { message_id: 77 } }) as any);
         }
@@ -284,13 +290,12 @@ describe('nsfwFilterComposer', () => {
     photoState = undefined;
     shouldFailDelete = false;
     shouldFailMediaSend = false;
+    shouldFailLogsReply = false;
     isLogsChatDisabled = false;
     mockEnvironmentConfig.DISABLE_LOGS_CHAT = false;
     mockEnvironmentConfig.NSFW_LOGS_TEXT_ONLY_CHAT_IDS = [];
 
-    vi.mocked(nsfwLogsDedup.claim)
-      .mockReset()
-      .mockResolvedValue({ isRepeat: false, keys: ['key'] });
+    vi.mocked(nsfwLogsDedup.claim).mockReset().mockResolvedValue(firstClaim);
 
     vi.mocked(nsfwLogsDedup.confirm).mockReset().mockResolvedValue();
     vi.mocked(nsfwLogsDedup.release).mockReset().mockResolvedValue();
@@ -805,7 +810,7 @@ describe('nsfwFilterComposer', () => {
       });
 
       expect(nsfwLogsDedup.claim).toHaveBeenCalledWith('unique_photo', expect.stringMatching(/^[\da-f]{16}$/));
-      expect(nsfwLogsDedup.confirm).toHaveBeenCalledWith({ isRepeat: false, keys: ['key'] }, 'https://t.me/c/1111111111/5/77');
+      expect(nsfwLogsDedup.confirm).toHaveBeenCalledWith(firstClaim, 'https://t.me/c/1111111111/5/77');
     });
 
     it('posts stickers and video notes to the Porn Other topic', async () => {
@@ -834,7 +839,7 @@ describe('nsfwFilterComposer', () => {
 
     it('posts a text entry with the hash and the first link for a repeat', async () => {
       photoState = { ...testPhotoState, file: patternImage };
-      vi.mocked(nsfwLogsDedup.claim).mockResolvedValue({ isRepeat: true, firstLink: 'https://t.me/c/1/5/9', keys: [] });
+      vi.mocked(nsfwLogsDedup.claim).mockResolvedValue({ isRepeat: true, firstLink: 'https://t.me/c/1/5/9', keys: [], token: 't' });
 
       await user.sendText('test', { chat: group });
 
@@ -860,7 +865,7 @@ describe('nsfwFilterComposer', () => {
 
       await user.sendText('test', { chat: group });
 
-      expect(nsfwLogsDedup.release).toHaveBeenCalledWith({ isRepeat: false, keys: ['key'] });
+      expect(nsfwLogsDedup.release).toHaveBeenCalledWith(firstClaim);
       expect(nsfwLogsDedup.confirm).not.toHaveBeenCalled();
       expect(vi.mocked(handleError)).toHaveBeenCalledWith(expect.anything(), 'NSFW_LOGS_CHAT');
     });
@@ -892,6 +897,49 @@ describe('nsfwFilterComposer', () => {
       expect(nsfwLogsDedup.claim).not.toHaveBeenCalled();
       expect(findRequest('sendPhoto')).toBeUndefined();
       expect(chats.outgoing.getMethods()).toContain('deleteMessage');
+    });
+
+    it('posts animations and video stickers to the Porn Other topic', async () => {
+      photoState = testAnimationState;
+
+      await user.sendText('test', { chat: group });
+
+      expect(findRequest('sendVideo')?.payload).toMatchObject({ message_thread_id: 6 });
+
+      chats.clear();
+      photoState = testVideoStickerState;
+
+      await user.sendText('test', { chat: group });
+
+      expect(findRequest('sendSticker')?.payload).toMatchObject({ message_thread_id: 6 });
+    });
+
+    it('confirms a sticker entry at once and keeps the keys when the text reply fails', async () => {
+      photoState = testStickerState;
+      shouldFailLogsReply = true;
+
+      await user.sendText('test', { chat: group });
+
+      expect(nsfwLogsDedup.confirm).toHaveBeenCalledWith(firstClaim, 'https://t.me/c/1111111111/6/77');
+      expect(nsfwLogsDedup.release).not.toHaveBeenCalled();
+      expect(vi.mocked(handleError)).not.toHaveBeenCalledWith(expect.anything(), 'NSFW_LOGS_CHAT');
+    });
+
+    it('logs an NSFW video found by frames that has no thumbnail', async () => {
+      photoState = { ...testVideoStateWithFrames, meta: undefined, file: null };
+      mockPredictVideo.mockClear();
+      vi.mocked(videoUtility.isContextWithVideo).mockReturnValue(true);
+      vi.mocked(videoUtility.getVideoMeta).mockReturnValue({ video: testVideoStateWithFrames.video as any, fileName: 'a.mp4' });
+      vi.mocked(videoUtility.downloadVideo).mockResolvedValue({ videoFile: Buffer.from('video'), videoName: 'a.mp4' });
+      vi.mocked(nsfwVerdictCache.get).mockResolvedValue(null);
+      vi.mocked(checkVideo).mockResolvedValue({ result: positiveResult, frames: 1, selected: 1, ms: 1, complete: true });
+
+      await user.sendText('test', { chat: group });
+
+      expect(mockPredictVideo).not.toHaveBeenCalled();
+      expect(nsfwLogsDedup.claim).toHaveBeenCalledWith('unique_video', null);
+      expect(findRequest('sendVideo')?.payload).toMatchObject({ message_thread_id: 5, video: 'video123' });
+      expect(vi.mocked(handleError)).not.toHaveBeenCalledWith(expect.anything(), 'NSFW_LOGS_CHAT');
     });
   });
 });

@@ -7,6 +7,7 @@
 import type { Chat, User } from '@grammyjs/types/manage';
 import type { ChatFullInfo } from 'grammy/types';
 
+import escapeHTML from 'escape-html';
 import type { ChatMemberOwner } from 'typegram';
 
 import type { GrammyContext } from '@app-types/context';
@@ -89,9 +90,11 @@ export class TelegramUtility {
     const chatTitle = this.getChatTitle(context.chat);
     const inviteLink = this.getInviteLink(chatInfo);
 
-    const chatMention = chatTitle && (inviteLink ? `<a href="${inviteLink}">${chatTitle}</a>` : `<code>${chatTitle}</code>`);
+    const safeTitle = chatTitle && escapeHTML(chatTitle);
+    const safeName = escapeHTML(writeUsername);
+    const chatMention = safeTitle && (inviteLink ? `<a href="${escapeHTML(inviteLink)}">${safeTitle}</a>` : `<code>${safeTitle}</code>`);
 
-    const userMention = userId ? `<a href="tg://user?id=${userId}">${writeUsername}</a>` : writeUsername;
+    const userMention = userId ? `<a href="tg://user?id=${userId}">${safeName}</a>` : safeName;
 
     return { userMention, chatMention };
   }

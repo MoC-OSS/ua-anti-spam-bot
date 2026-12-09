@@ -208,7 +208,7 @@ port.on('message', (message: PredictVideoMessage) => {
 });
 
 // Load the NSFW model then signal readiness to the parent thread.
-// Same as loadNsfwModel in nsfw-model.ts: the worker runs without the tsx resolver, so it imports packages only.
+// Same as loadNsfwModel in nsfw-model.ts. An extensionless relative import failed to resolve in the worker thread (ERR_MODULE_NOT_FOUND), so it imports packages only.
 load(modelType, { modelDefinitions: [InceptionV3Model, MobileNetV2Model] })
   .then((model) => {
     nsfwModel = model;

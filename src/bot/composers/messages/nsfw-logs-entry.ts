@@ -21,6 +21,8 @@ import { ImageType } from '@app-types/image';
 import type { NsfwTensorPositiveResult } from '@app-types/nsfw';
 import type { NsfwPhotoResult, StateImage } from '@app-types/state';
 
+import { compactError } from '@utils/compact-error.util';
+import { logger } from '@utils/logger.util';
 import { perceptualHash } from '@utils/phash.util';
 import { telegramUtility } from '@utils/util-instances.util';
 
@@ -36,6 +38,12 @@ interface MediaFile {
   fileUniqueId: string;
 }
 
+interface MediaEntry {
+  messageId: number;
+  /** Text reply to the media; its failure does not undo the entry. */
+  followUp?: () => Promise<unknown>;
+}
+
 const OTHER_TOPIC_TYPES = new Set<ImageType>([ImageType.STICKER, ImageType.VIDEO_STICKER, ImageType.ANIMATION, ImageType.VIDEO_NOTE]);
 
 /**
@@ -47,12 +55,12 @@ export const getNsfwThreadId = (type: ImageType): number =>
   OTHER_TOPIC_TYPES.has(type) ? LOGS_CHAT_THREAD_IDS.PORN_OTHER : LOGS_CHAT_THREAD_IDS.PORN;
 
 /**
- * The media file of the message: the checked photo size, the sticker, or the video file.
- * @param imageData - Parsed media state
- * @returns file_id and file_unique_id
+ * The media file of the message: the video, animation or video-note file, else the checked photo size or the sticker.
+ * @param imageData - Parsed media state; `meta` is missing for video media without a thumbnail
+ * @returns file_id and file_unique_id, or null without a file
  */
-const getMediaFile = (imageData: StateImage): MediaFile => {
-  let file: TelegramFileReference = imageData.meta;
+const getMediaFile = (imageData: StateImage): MediaFile | null => {
+  let file = imageData.meta as TelegramFileReference | undefined;
 
   if ('video' in imageData && imageData.video) {
     file = imageData.video;
@@ -62,7 +70,7 @@ const getMediaFile = (imageData: StateImage): MediaFile => {
     file = imageData.videoNote;
   }
 
-  return { fileId: file.file_id, fileUniqueId: file.file_unique_id };
+  return file ? { fileId: file.file_id, fileUniqueId: file.file_unique_id } : null;
 };
 
 /**
@@ -74,52 +82,57 @@ const hashCheckedImage = async (imageData: StateImage): Promise<string | null> =
   imageData.file ? perceptualHash(imageData.file).catch(() => null) : null;
 
 /**
- * Sends the media and its text; returns the message that the link should point to.
+ * Sends the media. Stickers and video notes cannot carry a caption, so they return the text reply as a follow-up.
  * @param context - Grammy context
  * @param imageData - Parsed media state
+ * @param fileId - Telegram file id of the media
  * @param text - Entry text (HTML)
  * @param threadId - Logs-chat topic
- * @returns The first sent message id
+ * @returns The media message id and the optional follow-up
  */
-const sendMediaEntry = async (context: GrammyContext, imageData: StateImage, text: string, threadId: number): Promise<number> => {
-  const { fileId } = getMediaFile(imageData);
+const sendMediaEntry = async (
+  context: GrammyContext,
+  imageData: StateImage,
+  fileId: string,
+  text: string,
+  threadId: number,
+): Promise<MediaEntry> => {
   const options = { parse_mode: 'HTML' as const, message_thread_id: threadId };
+
+  const replyWithText = (messageId: number) => () =>
+    context.api.sendMessage(logsChat, text, { ...options, reply_to_message_id: messageId });
 
   switch (imageData.type) {
     case ImageType.PHOTO: {
       const message = await context.api.sendPhoto(logsChat, fileId, { ...options, caption: text });
 
-      return message.message_id;
+      return { messageId: message.message_id };
     }
 
     case ImageType.VIDEO:
     case ImageType.ANIMATION: {
       const message = await context.api.sendVideo(logsChat, fileId, { ...options, caption: text });
 
-      return message.message_id;
+      return { messageId: message.message_id };
     }
 
     case ImageType.STICKER:
     case ImageType.VIDEO_STICKER: {
-      const stickerMessage = await context.api.sendSticker(logsChat, fileId, { message_thread_id: threadId });
+      const message = await context.api.sendSticker(logsChat, fileId, { message_thread_id: threadId });
 
-      await context.api.sendMessage(logsChat, text, { ...options, reply_to_message_id: stickerMessage.message_id });
-
-      return stickerMessage.message_id;
+      return { messageId: message.message_id, followUp: replyWithText(message.message_id) };
     }
 
     case ImageType.VIDEO_NOTE: {
-      const videoNoteMessage = await context.api.sendVideoNote(logsChat, fileId, { message_thread_id: threadId });
+      const message = await context.api.sendVideoNote(logsChat, fileId, { message_thread_id: threadId });
 
-      await context.api.sendMessage(logsChat, text, { ...options, reply_to_message_id: videoNoteMessage.message_id });
-
-      return videoNoteMessage.message_id;
+      return { messageId: message.message_id, followUp: replyWithText(message.message_id) };
     }
 
     default: {
       const message = await context.api.sendMessage(logsChat, text, options);
 
-      return message.message_id;
+      return { messageId: message.message_id };
     }
   }
 };
@@ -139,10 +152,11 @@ export const saveNsfwMessage = async (context: GrammyContext, isDeleted: boolean
   const { tensor, reason } = context.state.nsfwResult as NsfwPhotoResult;
   const { deletePrediction } = tensor as NsfwTensorPositiveResult;
   const { userMention, chatMention } = await telegramUtility.getLogsSaveMessageParts(context);
-  const { type, meta } = imageData;
+  const { type } = imageData;
+  const meta = imageData.meta as StateImage['meta'] | undefined;
   const threadId = getNsfwThreadId(type);
   const caption = 'caption' in imageData && imageData.caption ? `\n${escapeHTML(imageData.caption.slice(0, MAX_CAPTION_LENGTH))}` : '';
-  const setName = 'set_name' in meta && meta.set_name ? ` from <code>${escapeHTML(meta.set_name)}</code> sticker-pack` : '';
+  const setName = meta && 'set_name' in meta && meta.set_name ? ` from <code>${escapeHTML(meta.set_name)}</code> sticker-pack` : '';
   const notDeleted = isDeleted ? '' : `\n\n${nsfwNotDeletedLogsMessage}`;
 
   const text = [
@@ -159,9 +173,17 @@ export const saveNsfwMessage = async (context: GrammyContext, isDeleted: boolean
     return;
   }
 
+  const mediaFile = getMediaFile(imageData);
+
+  if (!mediaFile) {
+    await sendText('no media file');
+
+    return;
+  }
+
   const hash = await hashCheckedImage(imageData);
   const hashLine = hash ? `media hash <code>${hash}</code>` : '';
-  const claim: NsfwLogClaim = await nsfwLogsDedup.claim(getMediaFile(imageData).fileUniqueId, hash);
+  const claim: NsfwLogClaim = await nsfwLogsDedup.claim(mediaFile.fileUniqueId, hash);
 
   if (claim.isRepeat) {
     const firstLine = claim.firstLink ? `first: ${claim.firstLink}` : '';
@@ -171,13 +193,19 @@ export const saveNsfwMessage = async (context: GrammyContext, isDeleted: boolean
     return;
   }
 
-  try {
-    const messageId = await sendMediaEntry(context, imageData, hashLine ? `${text}\n\n${hashLine}` : text, threadId);
+  let entry: MediaEntry;
 
-    await nsfwLogsDedup.confirm(claim, buildMessageLink(logsChat, threadId, messageId));
+  try {
+    entry = await sendMediaEntry(context, imageData, mediaFile.fileId, hashLine ? `${text}\n\n${hashLine}` : text, threadId);
   } catch (error) {
     await nsfwLogsDedup.release(claim);
 
     throw error;
   }
+
+  await nsfwLogsDedup.confirm(claim, buildMessageLink(logsChat, threadId, entry.messageId));
+
+  await entry.followUp?.().catch((error: unknown) => {
+    logger.warn({ reason: 'NSFW_LOGS_CHAT', ...compactError(error) }, 'NSFW logs-chat text reply failed');
+  });
 };

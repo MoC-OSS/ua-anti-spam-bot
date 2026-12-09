@@ -181,6 +181,19 @@ describe('TelegramUtility', () => {
 
         expect(result.chatMention).toContain('https://t.me/joinchat/test');
       });
+
+      it('should escape HTML in the chat title, the user name and the link', async () => {
+        const context = buildMockContext({
+          from: buildMockUser({ username: undefined, first_name: '<3 hot', last_name: 'A & B' }),
+          chat: { id: -100, type: 'supergroup', title: 'Cars <sale> & more' },
+          getChat: vi.fn(() => Promise.resolve({ id: -100, title: 'x', type: 'supergroup', invite_link: 'https://t.me/+a"b' })),
+        });
+
+        const result = await utility.getLogsSaveMessageParts(context);
+
+        expect(result.userMention).toContain('&lt;3 hot A &amp; B');
+        expect(result.chatMention).toBe('<a href="https://t.me/+a&quot;b">Cars &lt;sale&gt; &amp; more</a>');
+      });
     });
   });
 });
