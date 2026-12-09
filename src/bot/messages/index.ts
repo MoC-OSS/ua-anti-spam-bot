@@ -108,6 +108,8 @@ export {
   russianDeleteLogsStartMessage,
   russianWarnLogsStartMessage,
   nsfwLogsStartMessage,
+  nsfwNotDeletedLogsMessage,
+  nsfwDenyListLogsMessage,
   cannotDeleteMessage,
   urlLogsStartMessage,
   locationLogsStartMessage,

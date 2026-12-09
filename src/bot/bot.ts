@@ -270,9 +270,9 @@ export const getBot = async (bot: Bot<GrammyContext>) => {
   });
 
   // Photo composers
-  const { nsfwFilterComposer } = getNsfwFilterComposer({ nsfwTensorService });
+  const { nsfwFilterComposer, nsfwVideoFilterComposer } = getNsfwFilterComposer({ nsfwTensorService });
 
-  const { photosComposer } = getPhotoComposer({ nsfwFilterComposer });
+  const { photosComposer } = getPhotoComposer({ nsfwFilterComposer, nsfwVideoFilterComposer });
 
   // Not channel handlers
   const notChannelRegisterComposer = new Composer<GrammyContext>();

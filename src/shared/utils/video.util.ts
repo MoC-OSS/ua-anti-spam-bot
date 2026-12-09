@@ -1,7 +1,3 @@
-import axios from 'axios';
-
-import { environmentConfig } from '@shared/config';
-
 import type { GrammyBot, GrammyContext } from '@app-types/context';
 import type { ImageVideoTypes } from '@app-types/image';
 import { ImageType } from '@app-types/image';
@@ -12,6 +8,8 @@ import type {
   StateImageVideoSticker,
   StateVideoFormats,
 } from '@app-types/state';
+
+import { downloadTelegramFile } from './telegram-file.util';
 
 /**
  * Helps to manage video across the bot
@@ -123,15 +121,7 @@ export class VideoUtility {
   async downloadVideo(video: StateVideoFormats, fileName: string | undefined) {
     const videoName = `${video.file_unique_id}-${fileName?.toLowerCase() || 'unknown-type.mp4'}`;
 
-    const videoFile = await this.api.getFile(video.file_id).then((photoResponse) =>
-      photoResponse.file_path
-        ? axios
-            .get<Buffer>(`https://api.telegram.org/file/bot${environmentConfig.BOT_TOKEN}/${photoResponse.file_path}`, {
-              responseType: 'arraybuffer',
-            })
-            .then((response) => response.data)
-        : null,
-    );
+    const videoFile = await downloadTelegramFile(this.api, video.file_id);
 
     return {
       videoName,

@@ -4,19 +4,22 @@
  * Classifies images as Hentai, Porn, Sexy, or safe content.
  */
 
-import type { NSFWJS, PredictionType } from 'nsfwjs';
-import * as nsfw from 'nsfwjs';
+import type { NSFWJS, PredictionType } from 'nsfwjs/core';
 
 import { environmentConfig } from '@shared/config';
 
 import * as tf from '@tensorflow/tfjs-node';
 
-import type { NsfwTensorNegativeResult, NsfwTensorPositiveResult, NsfwTensorResult } from '@app-types/nsfw';
+import type { NsfwPredictor, NsfwTensorNegativeResult, NsfwTensorPositiveResult, NsfwTensorResult } from '@app-types/nsfw';
 
 import { logger } from '@utils/logger.util';
 
-export class NsfwTensorService {
+import { loadNsfwModel } from './nsfw-model';
+
+export class NsfwTensorService implements NsfwPredictor {
   model!: NSFWJS;
+
+  private inFlight = 0;
 
   readonly predictionChecks = new Map<PredictionType['className'], number>([
     ['Hentai', 0.85],
@@ -24,10 +27,10 @@ export class NsfwTensorService {
     ['Sexy', 0.8],
   ]);
 
-  /** Loads the InceptionV3 NSFW classification model. */
+  /** Loads the NSFW model: InceptionV3, or MobileNetV2 for ENV=local. */
   async load() {
     // For local development, we use the smaller MobileNetV2 model to speed up loading and inference. In production, we use the more accurate InceptionV3 model.
-    this.model = await (environmentConfig.ENV === 'local' ? nsfw.load('MobileNetV2') : nsfw.load('InceptionV3'));
+    this.model = await loadNsfwModel(environmentConfig.ENV === 'local' ? 'MobileNetV2' : 'InceptionV3');
   }
 
   /**
@@ -47,15 +50,41 @@ export class NsfwTensorService {
   }
 
   /**
+   * Classifies one raw rgb24 square frame.
+   * @param frame - Raw rgb24 bytes
+   * @param size - Frame side in pixels
+   * @returns An array of prediction results sorted by probability.
+   */
+  async classifyRaw(frame: Buffer, size: number): Promise<PredictionType[]> {
+    const tensor3d = tf.tensor3d(new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength), [size, size, 3], 'int32');
+
+    // @ts-ignore
+    const predictions = await this.model.classify(tensor3d);
+
+    tensor3d.dispose();
+
+    return predictions;
+  }
+
+  /**
+   * Inference requests that have not finished yet.
+   * @returns The number of running predictions
+   */
+  pendingCount(): number {
+    return this.inFlight;
+  }
+
+  /**
    * Classifies video frames one at a time and stops as soon as a frame exceeds
    * the spam threshold, avoiding unnecessary inference on remaining frames.
    *
    * Implemented as tail recursion to satisfy both `no-await-in-loop` (no loop
    * construct used) and `unicorn/no-array-reduce` (no reduce used).
    * @param imageArray - Array of image buffers (one per video frame).
+   * @param classify - Classifier for one buffer
    * @returns A promise resolving to prediction arrays for every frame that was checked.
    */
-  classifyVideo(imageArray: Buffer[]): Promise<PredictionType[][]> {
+  classifyVideo(imageArray: Buffer[], classify = (image: Buffer) => this.classify(image)): Promise<PredictionType[][]> {
     const classifySequentially = async (remaining: Buffer[], accumulated: PredictionType[][]): Promise<PredictionType[][]> => {
       const [current, ...rest] = remaining;
 
@@ -63,7 +92,7 @@ export class NsfwTensorService {
         return accumulated;
       }
 
-      const predictions = await this.classify(current);
+      const predictions = await classify(current);
       const updated = [...accumulated, predictions];
 
       if (this.findHighestPrediction(predictions).deletePrediction) {
@@ -108,9 +137,31 @@ export class NsfwTensorService {
    * @param imageArray - Array of image buffers representing video frames.
    * @returns Aggregated prediction result across all frames.
    */
-  async predictVideo(imageArray: Buffer[]): Promise<NsfwTensorResult> {
-    const framesPredictions = await this.classifyVideo(imageArray);
+  predictVideo(imageArray: Buffer[]): Promise<NsfwTensorResult> {
+    return this.predictSequence(imageArray, (image) => this.classify(image));
+  }
 
+  /**
+   * Classifies raw rgb24 frames and returns a combined verdict. Stops early on the first frame over a threshold.
+   * @param frames - Raw rgb24 square frames in check order
+   * @param size - Frame side in pixels
+   * @returns Aggregated prediction result across the checked frames.
+   */
+  predictFrames(frames: Buffer[], size: number): Promise<NsfwTensorResult> {
+    return this.predictSequence(frames, (frame) => this.classifyRaw(frame, size));
+  }
+
+  private async predictSequence(buffers: Buffer[], classify: (buffer: Buffer) => Promise<PredictionType[]>): Promise<NsfwTensorResult> {
+    this.inFlight += 1;
+
+    try {
+      return this.combine(await this.classifyVideo(buffers, classify));
+    } finally {
+      this.inFlight -= 1;
+    }
+  }
+
+  private combine(framesPredictions: PredictionType[][]): NsfwTensorResult {
     let highestPrediction!: PredictionType;
     let deletePrediction: PredictionType | undefined;
 

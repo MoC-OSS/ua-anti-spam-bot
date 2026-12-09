@@ -14,8 +14,10 @@
  *   - `{ type: 'error', id: string, error: string }` — when a predict call throws.
  *
  * Incoming (parent → worker):
- *   - `{ type: 'predictVideo', id: string, buffers: ArrayBuffer[] }` — classify a set of image
+ *   - `{ type: 'predictVideo', id: string, buffers: ArrayBuffer[] }` — classify a set of encoded image
  *     buffers (one per video frame). Buffers are received as transferable ArrayBuffers.
+ *   - `{ type: 'predictFrames', id: string, buffers: ArrayBuffer[], size: number }` — the same for raw
+ *     rgb24 square frames of `size` px.
  */
 
 // @tensorflow/tfjs-node must be imported so it registers the native TF backend.
@@ -23,7 +25,10 @@
 // module ensures the native backend is registered before any model inference.
 import { parentPort, workerData } from 'node:worker_threads';
 
-import * as nsfw from 'nsfwjs';
+import type { NSFWJS, PredictionType } from 'nsfwjs/core';
+import { load } from 'nsfwjs/core';
+import { InceptionV3Model } from 'nsfwjs/models/inception_v3';
+import { MobileNetV2Model } from 'nsfwjs/models/mobilenet_v2';
 
 import * as tf from '@tensorflow/tfjs-node';
 
@@ -37,11 +42,13 @@ interface NsfwWorkerData {
 
 /** Incoming message shape from the parent thread. */
 interface PredictVideoMessage {
-  type: 'predictVideo';
+  type: 'predictFrames' | 'predictVideo';
   /** Correlation ID used by the parent to match the response to its pending Promise. */
   id: string;
   /** Raw image data for each video frame (transferred as ArrayBuffers for zero-copy IPC). */
   buffers: ArrayBuffer[];
+  /** Frame side in pixels, for `predictFrames`. */
+  size?: number;
 }
 
 const { modelType } = workerData as NsfwWorkerData;
@@ -61,7 +68,7 @@ const PREDICTION_CHECKS = new Map([
 ]);
 
 /** Loaded NSFW model – available after the 'ready' message is posted. */
-let nsfwModel: Awaited<ReturnType<typeof nsfw.load>>;
+let nsfwModel: NSFWJS;
 
 /**
  * Finds the highest spam prediction and the first prediction exceeding its class threshold.
@@ -69,9 +76,9 @@ let nsfwModel: Awaited<ReturnType<typeof nsfw.load>>;
  * @param predictions - Array of NSFW prediction results to analyze.
  * @returns Object with the highest probability prediction and the first prediction over its spam threshold.
  */
-function findHighestPrediction(predictions: nsfw.PredictionType[]) {
-  let highestPrediction!: nsfw.PredictionType;
-  let deletePrediction: nsfw.PredictionType | undefined;
+function findHighestPrediction(predictions: PredictionType[]) {
+  let highestPrediction!: PredictionType;
+  let deletePrediction: PredictionType | undefined;
 
   for (const currentPrediction of predictions) {
     const spamThreshold = PREDICTION_CHECKS.get(currentPrediction.className);
@@ -98,9 +105,26 @@ function findHighestPrediction(predictions: nsfw.PredictionType[]) {
  * @param imageData - Raw image bytes.
  * @returns Array of class predictions.
  */
-async function classifySingleFrame(imageData: ArrayBuffer): Promise<nsfw.PredictionType[]> {
+async function classifySingleFrame(imageData: ArrayBuffer): Promise<PredictionType[]> {
   const buffer = Buffer.from(imageData);
   const tensor3d = tf.node.decodeImage(buffer, 3);
+
+  // @ts-ignore — nsfwjs type mismatch with tfjs tensor type
+  const predictions = await nsfwModel.classify(tensor3d);
+
+  tensor3d.dispose();
+
+  return predictions;
+}
+
+/**
+ * Classifies a single raw rgb24 square frame.
+ * @param frameData - Raw frame bytes.
+ * @param size - Frame side in pixels.
+ * @returns Array of class predictions.
+ */
+async function classifyRawFrame(frameData: ArrayBuffer, size: number): Promise<PredictionType[]> {
+  const tensor3d = tf.tensor3d(new Uint8Array(frameData), [size, size, 3], 'int32');
 
   // @ts-ignore — nsfwjs type mismatch with tfjs tensor type
   const predictions = await nsfwModel.classify(tensor3d);
@@ -114,16 +138,20 @@ async function classifySingleFrame(imageData: ArrayBuffer): Promise<nsfw.Predict
  * Classifies video frames sequentially, stopping early on the first frame that
  * exceeds a spam threshold.
  * @param buffers - ArrayBuffers for each video frame.
+ * @param classify - Classifier for one frame.
  * @returns Aggregated {@link NsfwTensorResult}.
  */
-async function predictVideo(buffers: ArrayBuffer[]): Promise<NsfwTensorResult> {
-  const allPredictions: nsfw.PredictionType[][] = [];
-  let highestPrediction!: nsfw.PredictionType;
-  let deletePrediction: nsfw.PredictionType | undefined;
+async function predictVideo(
+  buffers: ArrayBuffer[],
+  classify: (frameData: ArrayBuffer) => Promise<PredictionType[]> = classifySingleFrame,
+): Promise<NsfwTensorResult> {
+  const allPredictions: PredictionType[][] = [];
+  let highestPrediction!: PredictionType;
+  let deletePrediction: PredictionType | undefined;
 
   for (const imageData of buffers) {
     // eslint-disable-next-line no-await-in-loop
-    const framePredictions = await classifySingleFrame(imageData);
+    const framePredictions = await classify(imageData);
 
     allPredictions.push(framePredictions);
 
@@ -163,13 +191,14 @@ if (!parentPort) {
 const port = parentPort;
 
 port.on('message', (message: PredictVideoMessage) => {
-  if (message.type !== 'predictVideo') {
+  if (message.type !== 'predictVideo' && message.type !== 'predictFrames') {
     return;
   }
 
-  const { id, buffers } = message;
+  const { id, buffers, size = 0 } = message;
+  const classify = message.type === 'predictFrames' ? (frameData: ArrayBuffer) => classifyRawFrame(frameData, size) : classifySingleFrame;
 
-  predictVideo(buffers)
+  predictVideo(buffers, classify)
     .then((result) => port.postMessage({ type: 'result', id, result }))
     .catch((error: unknown) => {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -179,8 +208,8 @@ port.on('message', (message: PredictVideoMessage) => {
 });
 
 // Load the NSFW model then signal readiness to the parent thread.
-nsfw
-  .load(modelType)
+// Same as loadNsfwModel in nsfw-model.ts. An extensionless relative import failed to resolve in the worker thread (ERR_MODULE_NOT_FOUND), so it imports packages only.
+load(modelType, { modelDefinitions: [InceptionV3Model, MobileNetV2Model] })
   .then((model) => {
     nsfwModel = model;
     port.postMessage({ type: 'ready' });

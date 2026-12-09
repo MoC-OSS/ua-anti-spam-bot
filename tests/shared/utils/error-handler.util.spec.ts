@@ -1,6 +1,7 @@
 import { GrammyError, HttpError } from 'grammy';
 
 import { globalErrorHandler, handleError, wrapperErrorHandler } from '@utils/error-handler.util';
+import { logger } from '@utils/logger.util';
 
 vi.mock('@bot/creator', () => ({
   logsChat: -1_234_567_890,
@@ -37,6 +38,55 @@ function buildMockContext(apiOverrides: Record<string, unknown> = {}): any {
 }
 
 describe('handleError', () => {
+  describe('log line', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it('logs a compact object without config or data', () => {
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined as never);
+
+      const error = Object.assign(new Error('timeout'), {
+        code: 'ETIMEDOUT',
+        config: { method: 'get', url: 'https://api.telegram.org/file/bot1:AbC/a.mp4?x=1', data: 'secret' },
+      });
+
+      handleError(error, 'DOWNLOAD');
+
+      expect(errorSpy).toHaveBeenCalledWith(
+        {
+          reason: 'DOWNLOAD',
+          name: 'Error',
+          message: 'timeout',
+          code: 'ETIMEDOUT',
+          method: 'GET',
+          url: 'https://api.telegram.org/file/bot<masked>/a.mp4',
+          suppressed: undefined,
+        },
+        '**** REASON-HANDLED ERROR ****',
+      );
+    });
+
+    it('logs API_DOWN at most once per minute with a suppressed count', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined as never);
+
+      for (let index = 0; index < 5; index += 1) {
+        handleError(new Error('down'), 'API_DOWN');
+      }
+
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(new Date('2030-01-01T00:01:01Z'));
+      handleError(new Error('down'), 'API_DOWN');
+
+      expect(errorSpy).toHaveBeenCalledTimes(2);
+      expect(errorSpy.mock.calls[1][0]).toMatchObject({ reason: 'API_DOWN', suppressed: 4 });
+    });
+  });
+
   describe('positive cases', () => {
     it('should not throw when called with an Error', () => {
       expect(() => handleError(new Error('test'), 'reason')).not.toThrow();
@@ -128,6 +178,31 @@ describe('wrapperErrorHandler', () => {
       await wrapped(context, next);
 
       expect(context.api.sendMessage).toHaveBeenCalled();
+    });
+
+    it('escapes HTML and masks secrets in the logs-chat report', async () => {
+      const error = new Error('failed <b> for bot1:AbC');
+
+      error.stack = 'Error: x\n    at <anonymous>';
+
+      const context = buildMockContext();
+
+      const wrapped = wrapperErrorHandler(
+        vi.fn(async () => {
+          throw error;
+        }),
+      );
+
+      await wrapped(
+        context,
+        vi.fn(() => Promise.resolve()),
+      );
+
+      const text = context.api.sendMessage.mock.calls[0][1] as string;
+
+      expect(text).toContain('&lt;anonymous&gt;');
+      expect(text).toContain('failed &lt;b&gt; for bot&lt;masked&gt;');
+      expect(text).not.toContain('bot1:AbC');
     });
 
     it('should not throw when callback is falsy (logs the error and calls next)', async () => {

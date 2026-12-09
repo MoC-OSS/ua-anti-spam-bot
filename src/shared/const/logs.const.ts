@@ -1,5 +1,6 @@
 export const LOGS_CHAT_THREAD_IDS = {
   PORN: 36,
+  PORN_OTHER: 2_807_123, // Stickers, GIFs and video notes
   SWINDLERS: 37,
   ANTI_RUSSIAN: 38,
   STRATEGIC: 39, // WARN! Use only for errors, not for messages

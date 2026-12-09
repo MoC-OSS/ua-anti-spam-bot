@@ -2,7 +2,7 @@ import type { NextFunction } from 'grammy';
 
 import axios from 'axios';
 
-import { parsePhoto } from '@bot/middleware/parse-photo.middleware';
+import { parsePhoto, selectPhotoSize } from '@bot/middleware/parse-photo.middleware';
 
 import type { GrammyContext } from '@app-types/context';
 import { ImageType } from '@app-types/image';
@@ -145,6 +145,18 @@ describe('parsePhoto middleware', () => {
       expect(next).toHaveBeenCalledOnce();
     });
 
+    it('should set imageType=VIDEO without a download when a video has no thumbnail', async () => {
+      const context = createMockContext({
+        video: { file_id: 'video-id', file_unique_id: 'vid1', width: 1280, height: 720, duration: 10 },
+      });
+
+      await parsePhoto(context, next as unknown as NextFunction);
+
+      expect((context.state.photo as any).type).toBe(ImageType.VIDEO);
+      expect((context.state.photo as any).file).toBeNull();
+      expect(context.api.getFile).not.toHaveBeenCalled();
+    });
+
     it('should set imageType=ANIMATION when animation with thumbnail is present', async () => {
       const context = createMockContext({
         animation: {
@@ -234,9 +246,24 @@ describe('parsePhoto middleware', () => {
 
       expect(axios.get).toHaveBeenCalledWith('https://api.telegram.org/file/bottest-token/test/path.jpg', {
         responseType: 'arraybuffer',
+        timeout: 15_000,
       });
 
       expect((context.state.photo as any).file).toEqual(Buffer.from('test-jpeg'));
+      expect(next).toHaveBeenCalledOnce();
+    });
+
+    it('should set file=null and continue when both download attempts fail', async () => {
+      vi.mocked(axios.get).mockRejectedValue(new Error('timeout'));
+
+      const context = createMockContext({
+        photo: [{ file_id: 'only', file_unique_id: 'x1', width: 200, height: 150, file_size: 100 }],
+      });
+
+      await parsePhoto(context, next as unknown as NextFunction);
+
+      expect(axios.get).toHaveBeenCalledTimes(2);
+      expect((context.state.photo as any).file).toBeNull();
       expect(next).toHaveBeenCalledOnce();
     });
 
@@ -340,5 +367,26 @@ describe('parsePhoto middleware', () => {
 
       expect((context.state.photo as any).videoNote).toEqual(videoNoteObject);
     });
+  });
+});
+
+const size = (width: number, height: number) => ({ file_id: `${width}`, file_unique_id: `${width}`, width, height });
+
+describe('selectPhotoSize', () => {
+  it('returns the only size of a small photo', () => {
+    expect(selectPhotoSize([size(200, 150)])).toEqual(size(200, 150));
+  });
+
+  it('returns the largest size within 1280 px', () => {
+    expect(selectPhotoSize([size(90, 60), size(320, 213), size(800, 533), size(1280, 853), size(2560, 1706)])).toEqual(size(1280, 853));
+  });
+
+  it('returns the smallest size when every size is above the limit', () => {
+    expect(selectPhotoSize([size(2560, 1706), size(1600, 1066)])).toEqual(size(1600, 1066));
+  });
+
+  it('returns undefined without sizes', () => {
+    expect(selectPhotoSize()).toBeUndefined();
+    expect(selectPhotoSize([])).toBeUndefined();
   });
 });

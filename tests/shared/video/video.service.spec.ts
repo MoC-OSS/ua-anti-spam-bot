@@ -12,7 +12,6 @@ const { ffmpegCommandMock, ffmpegFactoryMock } = vi.hoisted(() => {
     on: vi.fn(),
     output: vi.fn(),
     run: vi.fn(),
-    screenshots: vi.fn(),
     setFfmpegPath: vi.fn(),
     setFfprobePath: vi.fn(),
     size: vi.fn(),
@@ -54,7 +53,6 @@ describe('VideoService', () => {
     ffmpegCommandMock.on.mockReturnThis();
     ffmpegCommandMock.output.mockReturnThis();
     ffmpegCommandMock.run.mockReset();
-    ffmpegCommandMock.screenshots.mockReset();
     ffmpegCommandMock.setFfmpegPath.mockReset();
     ffmpegCommandMock.setFfprobePath.mockReset();
     ffmpegCommandMock.size.mockReturnThis();
@@ -131,75 +129,83 @@ describe('VideoService', () => {
     });
   });
 
-  describe('extractFrames', () => {
-    describe('positive cases', () => {
-      it('uses a unique temp file name instead of the raw input file name', async () => {
-        const writeFileSpy = vi.spyOn(fsp, 'writeFile').mockResolvedValue();
-        const unlinkSpy = vi.spyOn(fsp, 'unlink').mockResolvedValue();
-        const takeScreenshotsSpy = vi.spyOn(service, 'takeScreenshotsFs').mockResolvedValue([Buffer.from('frame')]);
+  describe('selectFrames', () => {
+    it('writes a unique temp file, passes the codec and removes the file', async () => {
+      const writeFileSpy = vi.spyOn(fsp, 'writeFile').mockResolvedValue();
+      const unlinkSpy = vi.spyOn(fsp, 'unlink').mockResolvedValue();
 
-        vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
+      vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
+      vi.spyOn(service, 'probeVideo').mockResolvedValue({ duration: 2, codec: 'vp9' });
 
-        vi.spyOn(service, 'getVideoProbe').mockResolvedValue({
-          format: { duration: 2 },
-        } as never);
+      const decodeSpy = vi.spyOn(service, 'decodeFrames').mockImplementation((_file, _isVp9, onFrame) => {
+        onFrame(Buffer.alloc(299 * 299 * 3));
 
-        await service.extractFrames(Buffer.from('video'), 'clip.mp4');
-
-        const writtenFile = writeFileSpy.mock.calls[0]?.[0];
-        const screenshotFileName = takeScreenshotsSpy.mock.calls[0]?.[1];
-
-        expect(writeFileSpy).toHaveBeenCalledOnce();
-        expect(writtenFile).toBeInstanceOf(URL);
-        expect(fileURLToPath(writtenFile as URL)).not.toMatch(/\/clip\.mp4$/);
-        expect(fileURLToPath(writtenFile as URL)).toMatch(/clip\.mp4$/);
-        expect(screenshotFileName).not.toBe('clip.mp4');
-        expect(screenshotFileName).toMatch(/clip\.mp4$/);
-        expect(unlinkSpy).toHaveBeenCalledWith(writtenFile);
+        return Promise.resolve({ complete: true });
       });
+
+      const result = await service.selectFrames(Buffer.from('video'), 'clip.webm');
+      const writtenFile = writeFileSpy.mock.calls[0]?.[0];
+
+      expect(fileURLToPath(writtenFile as URL)).not.toMatch(/\/clip\.webm$/);
+      expect(decodeSpy.mock.calls[0]?.[1]).toBe(true);
+      expect(result).toMatchObject({ decoded: 1, duration: 0.125, budget: 32, complete: true });
+      expect(result.frames).toHaveLength(1);
+      expect(unlinkSpy).toHaveBeenCalledWith(writtenFile);
     });
 
-    describe('negative cases', () => {
-      it('removes the temp input file when probing fails', async () => {
-        const writeFileSpy = vi.spyOn(fsp, 'writeFile').mockResolvedValue();
-        const unlinkSpy = vi.spyOn(fsp, 'unlink').mockResolvedValue();
+    it('still decodes when ffprobe gives nothing and reports an incomplete decode', async () => {
+      vi.spyOn(fsp, 'writeFile').mockResolvedValue();
+      vi.spyOn(fsp, 'unlink').mockResolvedValue();
+      vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
+      vi.spyOn(service, 'probeVideo').mockResolvedValue({});
 
-        vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
+      const decodeSpy = vi.spyOn(service, 'decodeFrames').mockResolvedValue({ complete: false });
 
-        vi.spyOn(service, 'getVideoProbe').mockRejectedValue(new Error('ffprobe failed'));
-
-        await expect(service.extractFrames(Buffer.from('video'), 'broken.mp4')).resolves.toEqual([]);
-
-        const writtenFile = writeFileSpy.mock.calls[0]?.[0];
-
-        expect(unlinkSpy).toHaveBeenCalledWith(writtenFile);
+      await expect(service.selectFrames(Buffer.from('video'), 'clip.mp4', () => 16)).resolves.toMatchObject({
+        frames: [],
+        decoded: 0,
+        budget: 16,
+        complete: false,
       });
 
-      it('returns no frames when takeScreenshotsFs fails', async () => {
-        vi.spyOn(fsp, 'writeFile').mockResolvedValue();
-        vi.spyOn(fsp, 'unlink').mockResolvedValue();
-        vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
-        vi.spyOn(service, 'getVideoProbe').mockResolvedValue({ format: { duration: 2 } } as never);
-        vi.spyOn(service, 'takeScreenshotsFs').mockRejectedValue(new Error('ffprobe exited with code 1'));
+      expect(decodeSpy.mock.calls[0]?.[1]).toBe(false);
+    });
+  });
 
-        await expect(service.extractFrames(Buffer.from('video'), 'clip.mp4')).resolves.toEqual([]);
+  describe('probeVideo', () => {
+    it('returns empty fields when ffprobe cannot run', async () => {
+      await expect(service.probeVideo(new URL('probe.mp4', service.saveFolderPath))).resolves.toEqual({});
+    });
+  });
+
+  describe('extractFrames', () => {
+    it('caps more than 10 selected candidates at 10 JPEG frames', async () => {
+      vi.spyOn(fsp, 'writeFile').mockResolvedValue();
+      vi.spyOn(fsp, 'unlink').mockResolvedValue();
+      vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
+      vi.spyOn(service, 'probeVideo').mockResolvedValue({ duration: 5 });
+
+      // 40 frames at 8 fps that alternate black and white: a drift take every 0.25 s gives 20 candidates
+      vi.spyOn(service, 'decodeFrames').mockImplementation((_file, _isVp9, onFrame) => {
+        for (let index = 0; index < 40; index += 1) {
+          onFrame(Buffer.alloc(299 * 299 * 3, index % 2 === 0 ? 0 : 255));
+        }
+
+        return Promise.resolve({ complete: true });
       });
 
-      it('returns no frames when ffprobe reports an invalid duration', async () => {
-        const unlinkSpy = vi.spyOn(fsp, 'unlink').mockResolvedValue();
+      const selection = await service.selectFrames(Buffer.from('video'), 'clip.mp4', () => 100);
+      const result = await service.extractFrames(Buffer.from('video'), 'clip.mp4');
 
-        vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
+      expect(selection.frames.length).toBeGreaterThan(10);
+      expect(result).toHaveLength(10);
+      expect(result[0].subarray(0, 2)).toEqual(Buffer.from('ffd8', 'hex'));
+    });
 
-        vi.spyOn(fsp, 'writeFile').mockResolvedValue();
+    it('returns no frames when selection fails', async () => {
+      vi.spyOn(service, 'selectFrames').mockRejectedValue(new Error('disk full'));
 
-        vi.spyOn(service, 'getVideoProbe').mockResolvedValue({
-          format: { duration: 0 },
-        } as never);
-
-        await expect(service.extractFrames(Buffer.from('video'), 'durationless.mp4')).resolves.toEqual([]);
-
-        expect(unlinkSpy).toHaveBeenCalledOnce();
-      });
+      await expect(service.extractFrames(Buffer.from('video'), 'clip.mp4')).resolves.toEqual([]);
     });
   });
 
@@ -315,90 +321,6 @@ describe('VideoService', () => {
         const inputPath = writeFileSpy.mock.calls[0]?.[0];
 
         expect(unlinkSpy).toHaveBeenCalledWith(inputPath);
-      });
-    });
-  });
-
-  describe('takeScreenshotsFs', () => {
-    describe('negative cases', () => {
-      it('rejects when ffmpeg emits an error event', async () => {
-        vi.spyOn(service, 'spawnCommand').mockReturnValue({
-          input: vi.fn().mockReturnThis(),
-          on(event: string, callback: (error: Error) => void) {
-            if (event === 'error') {
-              callback(new Error('ffprobe exited with code 1'));
-            }
-
-            return this;
-          },
-          screenshots: vi.fn().mockReturnThis(),
-        } as never);
-
-        await expect(service.takeScreenshotsFs(new URL('input.mp4', service.saveFolderPath), 'clip.mp4', 2)).rejects.toThrow(
-          'ffprobe exited with code 1',
-        );
-      });
-    });
-
-    describe('positive cases', () => {
-      it('passes explicit second-based timestamps to avoid an internal ffprobe call', async () => {
-        // duration=4 → count=min(10,ceil(4))=4 → timestamps=[0.5, 1.5, 2.5, 3.5]
-        const screenshotsSpy = vi.fn().mockReturnThis();
-
-        vi.spyOn(service, 'spawnCommand').mockReturnValue({
-          input: vi.fn().mockReturnThis(),
-          on: vi.fn().mockReturnThis(),
-          screenshots: screenshotsSpy,
-        } as never);
-
-        service.takeScreenshotsFs(new URL('input.mp4', service.saveFolderPath), 'clip.mp4', 4).catch(() => {});
-
-        const [options] = screenshotsSpy.mock.calls[0] as [Record<string, unknown>];
-
-        expect(options).not.toHaveProperty('count');
-        expect(options.timestamps).toEqual([0.5, 1.5, 2.5, 3.5]);
-      });
-
-      it('reads generated screenshots and removes them afterwards', async () => {
-        let filenamesCallback: ((fileNames: string[]) => void) | undefined;
-        let endCallback: (() => void) | undefined;
-
-        const readFileSpy = vi
-          .spyOn(fsp, 'readFile')
-          .mockResolvedValueOnce(Buffer.from('frame-1'))
-          .mockResolvedValueOnce(Buffer.from('frame-2'));
-
-        const unlinkSpy = vi.spyOn(fsp, 'unlink').mockResolvedValue();
-
-        vi.spyOn(service, 'spawnCommand').mockReturnValue({
-          input: vi.fn().mockReturnThis(),
-          on(event: string, callback: (() => void) | ((fileNames: string[]) => void)) {
-            if (event === 'filenames') {
-              filenamesCallback = callback as (fileNames: string[]) => void;
-            }
-
-            if (event === 'end') {
-              endCallback = callback as () => void;
-            }
-
-            return this;
-          },
-          screenshots() {
-            filenamesCallback?.(['shot-1.png', 'shot-2.png']);
-            endCallback?.();
-          },
-        } as never);
-
-        const result = await service.takeScreenshotsFs(new URL('input.mp4', service.saveFolderPath), 'clip.mp4', 2);
-
-        const firstGeneratedPath = readFileSpy.mock.calls[0]?.[0];
-        const secondGeneratedPath = readFileSpy.mock.calls[1]?.[0];
-
-        expect(result).toEqual([Buffer.from('frame-1'), Buffer.from('frame-2')]);
-        expect(firstGeneratedPath).toBeInstanceOf(URL);
-        expect(secondGeneratedPath).toBeInstanceOf(URL);
-        expect(unlinkSpy).toHaveBeenCalledWith(firstGeneratedPath);
-        expect(unlinkSpy).toHaveBeenCalledWith(secondGeneratedPath);
       });
     });
   });

@@ -43,6 +43,12 @@ describe('environmentSchema', () => {
       expect(environmentSchema.parse({ BACKEND_PROTOCOL: '  ' }).BACKEND_PROTOCOL).toBe('http');
     });
 
+    it('should parse NSFW_LOGS_TEXT_ONLY_CHAT_IDS as a list of integers', () => {
+      expect(environmentSchema.parse({}).NSFW_LOGS_TEXT_ONLY_CHAT_IDS).toEqual([]);
+      expect(environmentSchema.parse({ NSFW_LOGS_TEXT_ONLY_CHAT_IDS: ' ' }).NSFW_LOGS_TEXT_ONLY_CHAT_IDS).toEqual([]);
+      expect(environmentSchema.parse({ NSFW_LOGS_TEXT_ONLY_CHAT_IDS: '-1001, 42,,' }).NSFW_LOGS_TEXT_ONLY_CHAT_IDS).toEqual([-1001, 42]);
+    });
+
     it('should parse ENV enum values', () => {
       expect(environmentSchema.parse({ ENV: 'local' }).ENV).toBe('local');
       expect(environmentSchema.parse({ ENV: 'develop' }).ENV).toBe('develop');
@@ -72,6 +78,10 @@ describe('environmentSchema', () => {
       const result = environmentSchema.safeParse({ ENV: 'staging' });
 
       expect(result.success).toBe(false);
+    });
+
+    it('should reject a non-integer NSFW_LOGS_TEXT_ONLY_CHAT_IDS entry', () => {
+      expect(() => environmentSchema.parse({ NSFW_LOGS_TEXT_ONLY_CHAT_IDS: '-1001,abc' })).toThrow();
     });
 
     it('should reject invalid BACKEND_PROTOCOL values', () => {

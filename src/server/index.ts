@@ -28,12 +28,14 @@ import type {
   TensorResponseBody,
 } from '@app-types/express';
 
+import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 
 import { videoService } from '@video/video.service';
 
 import { createAlarmWebhookRouter } from './alarm-webhook.router';
 import { processHandler } from './process.handler';
+import { createVideoCheckRouter } from './video-check.router';
 
 const uploadMemoryStorage = multer.memoryStorage();
 // eslint-disable-next-line sonarjs/content-length
@@ -142,13 +144,12 @@ const uploadMiddleware = multer({ storage: uploadMemoryStorage });
     async (request, response) => {
       const startTime = performance.now();
       const video = request.file;
-      const { duration } = request.body;
 
       if (!video) {
         return response.status(400).json({ error: 'no video' });
       }
 
-      const screenshots = await videoService.extractFrames(video.buffer, video.originalname, duration ? +duration : undefined);
+      const screenshots = await videoService.extractFrames(video.buffer, video.originalname);
 
       const endTime = performance.now();
 
@@ -161,6 +162,8 @@ const uploadMiddleware = multer({ storage: uploadMemoryStorage });
       return response.json({ screenshots: screenshots.map((screenshot) => screenshot.toJSON()), time, expressStartTime });
     },
   );
+
+  app.use(createVideoCheckRouter(nsfwTensorService, expressStartTime));
 
   app.post<'/image', RouteParameters<'/image'>>(
     '/image',
@@ -224,5 +227,5 @@ const uploadMiddleware = multer({ storage: uploadMemoryStorage });
     }
   }
 })().catch((error) => {
-  logger.error('Cannot start server. Reason:', error);
+  logger.error({ err: compactError(error) }, 'Cannot start server');
 });

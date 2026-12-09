@@ -17,6 +17,7 @@ import type { dataset } from '@dataset/dataset';
 
 import { environmentConfig } from '@shared/config';
 
+import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 import { removeDuplicates } from '@utils/remove-duplicates.util';
 
@@ -99,7 +100,7 @@ export class DynamicStorageService {
 
     setInterval(() => {
       this.updateStorage().catch((error) => {
-        logger.error('Cannot update swindlers on interval. Reason:', error);
+        logger.error({ err: compactError(error) }, 'Cannot update swindlers on interval');
       });
     }, ms('1h'));
   }

@@ -232,9 +232,19 @@ describe('VideoUtility', () => {
 
         expect(mockedAxiosGet).toHaveBeenCalledWith(expect.stringContaining('test-bot-token/path/to/file.mp4'), {
           responseType: 'arraybuffer',
+          timeout: 15_000,
         });
 
         expect(result.videoFile).toEqual(Buffer.from('binary'));
+      });
+
+      it('should return null as videoFile when both download attempts fail', async () => {
+        mockedAxiosGet.mockRejectedValue(new Error('ETIMEDOUT'));
+
+        const result = await utility.downloadVideo({ file_id: 'f5', file_unique_id: 'u5' } as any, 'clip.mp4');
+
+        expect(result.videoFile).toBeNull();
+        expect(mockedAxiosGet).toHaveBeenCalledTimes(2);
       });
 
       it('should return null as videoFile when file_path is absent', async () => {

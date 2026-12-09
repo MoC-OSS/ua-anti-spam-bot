@@ -24,6 +24,27 @@ const booleanStringSchema = z.union([z.boolean(), z.string().trim()]).transform(
   return ['true', '1', 'yes'].includes(value.toLowerCase());
 });
 
+/** Comma-separated integer list (`"-1001, 42"`); blank entries are skipped. */
+const integerListSchema = z
+  .string()
+  .trim()
+  .default('')
+  .transform((value) =>
+    value
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+  )
+  .pipe(
+    z.array(
+      z
+        .string()
+        .trim()
+        .regex(/^-?\d+$/)
+        .transform(Number),
+    ),
+  );
+
 // ---------------------------------------------------------------------------
 // Domain schemas
 // ---------------------------------------------------------------------------
@@ -51,6 +72,8 @@ const botVariablesSchema = z.object({
   FRONTEND_HOST: z.string().trim().default(''),
   WEB_VIEW_URL: z.string().trim().default(''),
   DISABLE_LOGS_CHAT: booleanStringSchema.default(false),
+  /** Chats whose NSFW media reaches the logs chat as text only. */
+  NSFW_LOGS_TEXT_ONLY_CHAT_IDS: integerListSchema,
 });
 
 /** Express server variables. */
