@@ -4,8 +4,7 @@
  * Classifies images as Hentai, Porn, Sexy, or safe content.
  */
 
-import type { NSFWJS, PredictionType } from 'nsfwjs';
-import * as nsfw from 'nsfwjs';
+import type { NSFWJS, PredictionType } from 'nsfwjs/core';
 
 import { environmentConfig } from '@shared/config';
 
@@ -14,6 +13,8 @@ import * as tf from '@tensorflow/tfjs-node';
 import type { NsfwPredictor, NsfwTensorNegativeResult, NsfwTensorPositiveResult, NsfwTensorResult } from '@app-types/nsfw';
 
 import { logger } from '@utils/logger.util';
+
+import { loadNsfwModel } from './nsfw-model';
 
 export class NsfwTensorService implements NsfwPredictor {
   model!: NSFWJS;
@@ -26,10 +27,10 @@ export class NsfwTensorService implements NsfwPredictor {
     ['Sexy', 0.8],
   ]);
 
-  /** Loads the InceptionV3 NSFW classification model. */
+  /** Loads the NSFW model: InceptionV3, or MobileNetV2 for ENV=local. */
   async load() {
     // For local development, we use the smaller MobileNetV2 model to speed up loading and inference. In production, we use the more accurate InceptionV3 model.
-    this.model = await (environmentConfig.ENV === 'local' ? nsfw.load('MobileNetV2') : nsfw.load('InceptionV3'));
+    this.model = await loadNsfwModel(environmentConfig.ENV === 'local' ? 'MobileNetV2' : 'InceptionV3');
   }
 
   /**

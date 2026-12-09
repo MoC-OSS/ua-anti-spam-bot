@@ -3,12 +3,9 @@ import { Composer } from 'grammy';
 import axios from 'axios';
 import FormData from 'form-data';
 
-import { logsChat } from '@bot/creator';
-
-import { LOGS_CHAT_THREAD_IDS } from '@const/logs.const';
 import { MAX_VIDEO_SIZE } from '@const/telegram.const';
 
-import { getDeleteNsfwMessage, nsfwLogsStartMessage, nsfwNotDeletedLogsMessage } from '@message';
+import { getDeleteNsfwMessage } from '@message';
 
 import { fromVerdict, nsfwVerdictCache } from '@services/nsfw-verdict-cache.service';
 
@@ -18,16 +15,17 @@ import { getBackendUrl } from '@shared/config/backend-url';
 import type { GrammyContext } from '@app-types/context';
 import type { VideoCheckSuccessResponseBody } from '@app-types/express';
 import { ImageType } from '@app-types/image';
-import type { NsfwPredictor, NsfwTensorPositiveResult, NsfwTensorResult } from '@app-types/nsfw';
-import type { NsfwPhotoResult, StateImageAnimation, StateImageVideo } from '@app-types/state';
+import type { NsfwPredictor, NsfwTensorResult } from '@app-types/nsfw';
+import type { NsfwPhotoResult } from '@app-types/state';
 
 import { handleError } from '@utils/error-handler.util';
 import { getUserData } from '@utils/generic.util';
 import { logger } from '@utils/logger.util';
-import { telegramUtility } from '@utils/util-instances.util';
 import { videoUtility } from '@utils/video.util';
 
 import { checkVideo } from '@video/video-check.service';
+
+import { saveNsfwMessage } from './nsfw-logs-entry';
 
 const host = getBackendUrl(environmentConfig);
 
@@ -42,135 +40,6 @@ interface NsfwCheckLog {
   isSpam: boolean;
   cached: boolean;
 }
-
-/**
- * Save message into logs to review it and track logic
- * @param context - The Grammy context of the incoming message.
- * @param isDeleted - Whether the message was deleted
- * @returns Promise that resolves when the log message has been sent, or void if no NSFW result or image data.
- */
-const saveNsfwMessage = async (context: GrammyContext, isDeleted: boolean) => {
-  if (!context.state.nsfwResult) {
-    return;
-  }
-
-  const { userMention, chatMention } = await telegramUtility.getLogsSaveMessageParts(context);
-  const imageData = context.state.photo;
-
-  const { deletePrediction } = (context.state.nsfwResult as NsfwPhotoResult).tensor as NsfwTensorPositiveResult;
-
-  if (!imageData) {
-    return;
-  }
-
-  const { type, meta } = imageData;
-  const notDeletedLine = isDeleted ? '' : `\n\n${nsfwNotDeletedLogsMessage}`;
-
-  switch (type) {
-    /**
-     * Save photo message
-     */
-    case ImageType.PHOTO: {
-      const { caption } = imageData;
-
-      await context.api.sendPhoto(logsChat, meta.file_id, {
-        caption: `${nsfwLogsStartMessage} ${type} (${(deletePrediction.probability * 100).toFixed(2)}%) from <code>${
-          deletePrediction.className
-        }</code> by user ${userMention}:\n\n${chatMention || userMention}\n${caption || ''}${notDeletedLine}`,
-        parse_mode: 'HTML',
-        message_thread_id: LOGS_CHAT_THREAD_IDS.PORN,
-      });
-
-      break;
-    }
-
-    /**
-     * Save sticker message
-     */
-    case ImageType.VIDEO_STICKER:
-    case ImageType.STICKER: {
-      const setNameAddition = meta.set_name ? `from <code>${meta.set_name}</code> sticker-pack` : '';
-
-      const stickerMessage = await context.api.sendSticker(logsChat, meta.file_id, {
-        // @ts-ignore
-        message_thread_id: LOGS_CHAT_THREAD_IDS.PORN,
-      });
-
-      await context.api.sendMessage(
-        logsChat,
-        `${nsfwLogsStartMessage} ${type} ${context.state.nsfwResult.reason} ${setNameAddition} (${(
-          deletePrediction.probability * 100
-        ).toFixed(
-          2,
-        )}%) from <code>${deletePrediction.className}</code> by user ${userMention}:\n\n${chatMention || userMention}${notDeletedLine}`,
-        {
-          parse_mode: 'HTML',
-          message_thread_id: LOGS_CHAT_THREAD_IDS.PORN,
-          reply_to_message_id: stickerMessage.message_id,
-        },
-      );
-
-      break;
-    }
-
-    /**
-     * Save photo and video message
-     */
-    case ImageType.ANIMATION:
-    case ImageType.VIDEO: {
-      const { caption } = imageData;
-
-      const video = (imageData as StateImageVideo).video || (imageData as StateImageAnimation).animation;
-
-      await context.api.sendVideo(logsChat, video.file_id, {
-        caption: `${nsfwLogsStartMessage} ${type} by ${context.state.nsfwResult.reason} (${(deletePrediction.probability * 100).toFixed(
-          2,
-        )}%) from <code>${deletePrediction.className}</code> by user ${userMention}:\n\n${chatMention || userMention}\n${caption || ''}${notDeletedLine}`,
-        parse_mode: 'HTML',
-        message_thread_id: LOGS_CHAT_THREAD_IDS.PORN,
-      });
-
-      break;
-    }
-
-    /**
-     * Round video notes
-     */
-    case ImageType.VIDEO_NOTE: {
-      const { videoNote } = imageData;
-
-      const videoNoteMessage = await context.api.sendVideoNote(logsChat, videoNote.file_id, {
-        message_thread_id: LOGS_CHAT_THREAD_IDS.PORN,
-      });
-
-      await context.api.sendMessage(
-        logsChat,
-        `${nsfwLogsStartMessage} ${type} ${context.state.nsfwResult.reason} (${(deletePrediction.probability * 100).toFixed(
-          2,
-        )}%) from <code>${deletePrediction.className}</code> by user ${userMention}:\n\n${chatMention || userMention}${notDeletedLine}`,
-        {
-          parse_mode: 'HTML',
-          reply_to_message_id: videoNoteMessage.message_id,
-          message_thread_id: LOGS_CHAT_THREAD_IDS.PORN,
-        },
-      );
-
-      break;
-    }
-
-    /**
-     * Unknown type handling
-     * Never impossible
-     */
-    default: {
-      await context.api.sendMessage(logsChat, `Unknown unhandled image type ${type} with meta ${JSON.stringify(meta)}`, {
-        message_thread_id: LOGS_CHAT_THREAD_IDS.PORN,
-      });
-
-      break;
-    }
-  }
-};
 
 /**
  * Deletes the message and writes the logs-chat entry; a failed delete does not stop the entry.
