@@ -847,6 +847,7 @@ describe('nsfwFilterComposer', () => {
 
       expect(findRequest('sendMessage')?.payload).toMatchObject({
         message_thread_id: 5,
+        link_preview_options: { is_disabled: true },
         text: expect.stringMatching(/media hash <code>[\da-f]{16}<\/code>\nfirst: https:\/\/t\.me\/c\/1\/5\/9/),
       });
     });
