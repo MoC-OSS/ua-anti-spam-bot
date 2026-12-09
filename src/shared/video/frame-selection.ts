@@ -77,16 +77,27 @@ export const printDistance = (left: Float32Array, right: Float32Array): number =
   return total / (255 * PRINT_CELLS);
 };
 
-const rank = (frame: SelectedFrame): number => {
-  if (frame.time === 0) {
-    return 0;
+/**
+ * Picks `count` frames spread evenly in time.
+ * @param frames - Frames in time order
+ * @param count - Frames to pick
+ * @returns The picked frames
+ */
+const spread = (frames: SelectedFrame[], count: number): SelectedFrame[] => {
+  if (count <= 0) {
+    return [];
   }
 
-  return frame.forced ? 1 : 2;
+  if (frames.length <= count) {
+    return frames;
+  }
+
+  return Array.from({ length: count }, (_, index) => frames[Math.floor(((index + 0.5) * frames.length) / count)]);
 };
 
 /**
- * Keeps the `limit` frames with the highest priority (first frame, forced frames, then largest drift), in time order.
+ * Keeps `limit` frames in time order: the first frame, the largest-drift frames for up to half of the rest,
+ * and forced frames spread evenly in time for the remainder. Unused room goes to the other kind.
  * @param frames - Candidate frames in time order
  * @param limit - Frames to keep
  * @returns The kept frames in time order
@@ -96,10 +107,14 @@ export const pruneFrames = (frames: SelectedFrame[], limit: number): SelectedFra
     return frames;
   }
 
-  return frames
-    .toSorted((first, second) => rank(first) - rank(second) || second.drift - first.drift || first.time - second.time)
-    .slice(0, limit)
-    .toSorted((first, second) => first.time - second.time);
+  const [first, ...rest] = frames;
+  const room = limit - 1;
+  const drifted = rest.filter((frame) => !frame.forced).toSorted((left, right) => right.drift - left.drift);
+  const forced = rest.filter((frame) => frame.forced);
+  const forcedCount = Math.min(forced.length, Math.max(room - drifted.length, Math.floor(room / 2)));
+  const kept = [first, ...drifted.slice(0, room - forcedCount), ...spread(forced, forcedCount)];
+
+  return kept.toSorted((left, right) => left.time - right.time);
 };
 
 /**
