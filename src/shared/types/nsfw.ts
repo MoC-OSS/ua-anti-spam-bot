@@ -1,4 +1,4 @@
-import type { PredictionType } from 'nsfwjs';
+import type { PredictionType } from 'nsfwjs/core';
 
 export interface NsfwTensorNegativeResult {
   isSpam: false;
