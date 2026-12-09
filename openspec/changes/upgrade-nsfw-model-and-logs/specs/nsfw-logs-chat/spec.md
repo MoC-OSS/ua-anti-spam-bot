@@ -35,6 +35,18 @@ The bot SHALL key every NSFW entry by the media's `file_unique_id`. It SHALL als
 - **WHEN** the checked image has almost no detail
 - **THEN** only the `file_unique_id` key is used
 
+#### Scenario: Text reply fails after a sticker
+- **WHEN** the sticker of a first entry is posted but its text reply fails
+- **THEN** the entry still counts as the first post and the next copy gets a text entry
+
+#### Scenario: Video without a thumbnail
+- **WHEN** an NSFW video found by its frames has no thumbnail
+- **THEN** the logs chat gets the video, keyed by its `file_unique_id` only
+
+#### Scenario: Names with HTML characters
+- **WHEN** the chat title or the user name holds `<`, `>` or `&`
+- **THEN** the entry is posted with those characters escaped
+
 #### Scenario: Redis unavailable
 - **WHEN** the dedup keys cannot be read or written
 - **THEN** the bot posts the media as for a first occurrence
