@@ -6,7 +6,7 @@ How the bot process builds the address of the ML backend (`/process`, `/swindler
 ## Requirements
 
 ### Requirement: Backend address from configuration
-The bot SHALL call the ML backend at `<BACKEND_PROTOCOL>://<HOST>:<PORT>`. `BACKEND_PROTOCOL` SHALL accept `http` or `https` in any letter case and SHALL default to `http` when it is unset or blank. The service start SHALL fail with a configuration error for any other value. Every bot call to the ML backend SHALL use this one address. The ML server SHALL keep listening on `HOST` and `PORT` and SHALL NOT read `BACKEND_PROTOCOL`.
+The bot SHALL call the ML backend at `<BACKEND_PROTOCOL>://<HOST>:<PORT>`. `BACKEND_PROTOCOL` SHALL accept `http` or `https` in any letter case and SHALL default to `http` when it is unset or blank. The service start SHALL fail with a configuration error for any other value. Every bot call to the ML backend (`/process`, `/swindlers`, `/image`, `/video-check`) SHALL use this one address. The ML server SHALL keep listening on `HOST` and `PORT` and SHALL NOT read `BACKEND_PROTOCOL`.
 
 #### Scenario: Default
 - **WHEN** `BACKEND_PROTOCOL` is not set, `HOST` is `localhost` and `PORT` is `3000`
@@ -23,3 +23,7 @@ The bot SHALL call the ML backend at `<BACKEND_PROTOCOL>://<HOST>:<PORT>`. `BACK
 #### Scenario: Invalid protocol
 - **WHEN** `BACKEND_PROTOCOL` is `ftp`
 - **THEN** the configuration check rejects the value
+
+#### Scenario: Video check
+- **WHEN** the bot checks a video with `USE_SERVER` on
+- **THEN** it calls `/video-check` at the same address
