@@ -1,5 +1,6 @@
 import type { DatasetKeys } from '@dataset/dataset';
 
+import type { NsfwTensorResult } from './nsfw';
 import type { SwindlersResult, SwindlerTensorResult } from './swindlers';
 
 /**
@@ -62,3 +63,22 @@ export type ParseVideoResponseBody = ParseVideoErrorResponseBody | ParseVideoSuc
 export interface ParseVideoRequestBody {
   duration?: string;
 }
+
+/**
+ * Video check: frame selection and NSFW inference in one call
+ */
+export interface VideoCheckSuccessResponseBody {
+  result: NsfwTensorResult;
+  /** Frames the model checked. */
+  frames: number;
+  /** Check time in milliseconds. */
+  ms: number;
+  time: number;
+  expressStartTime: string;
+}
+
+export interface VideoCheckErrorResponseBody {
+  error: string;
+}
+
+export type VideoCheckResponseBody = VideoCheckErrorResponseBody | VideoCheckSuccessResponseBody;

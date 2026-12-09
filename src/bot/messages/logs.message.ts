@@ -10,6 +10,9 @@ export const russianWarnLogsStartMessage = 'Warn russian message';
 /** Log prefix for NSFW content detection. */
 export const nsfwLogsStartMessage = 'Looks like nsfw';
 
+/** Logs-chat line for NSFW media whose message could not be deleted. */
+export const nsfwNotDeletedLogsMessage = 'The message was not deleted';
+
 /** Log prefix for failed message deletion attempts. */
 export const cannotDeleteMessage = 'Cannot delete the following message from chat';
 

@@ -164,6 +164,20 @@ describe('NsfwWorkerService', () => {
     });
 
     describe('positive cases', () => {
+      it('sends raw frames with their size and counts pending requests', async () => {
+        const predictionPromise = service.predictFrames([Buffer.alloc(12)], 2);
+
+        const message = mockWorker.postMessage.mock.calls[0][0] as { id: string; type: string; size: number };
+
+        expect(message).toMatchObject({ type: 'predictFrames', size: 2 });
+        expect(service.pendingCount()).toBe(1);
+
+        mockWorker.emit('message', { type: 'result', id: message.id, result: negativeResult });
+
+        await expect(predictionPromise).resolves.toEqual(negativeResult);
+        expect(service.pendingCount()).toBe(0);
+      });
+
       it('resolves with the result from the worker', async () => {
         const buffers = [Buffer.from('frame1'), Buffer.from('frame2')];
         const predictionPromise = service.predictVideo(buffers);
@@ -273,6 +287,8 @@ describe('initNsfwWorker()', () => {
       const result = await predictor.predictVideo([]);
 
       expect(result.isSpam).toBe(false);
+      await expect(predictor.predictFrames([], 299)).resolves.toMatchObject({ isSpam: false });
+      expect(predictor.pendingCount()).toBe(0);
 
       Object.assign(environmentConfig, { UNIT_TESTING: false });
     });

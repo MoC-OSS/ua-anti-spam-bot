@@ -26,11 +26,14 @@ import type {
   SwindlerResponseBody,
   TensorRequestBody,
   TensorResponseBody,
+  VideoCheckResponseBody,
 } from '@app-types/express';
 
+import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 
 import { videoService } from '@video/video.service';
+import { checkVideo } from '@video/video-check.service';
 
 import { createAlarmWebhookRouter } from './alarm-webhook.router';
 import { processHandler } from './process.handler';
@@ -142,13 +145,12 @@ const uploadMiddleware = multer({ storage: uploadMemoryStorage });
     async (request, response) => {
       const startTime = performance.now();
       const video = request.file;
-      const { duration } = request.body;
 
       if (!video) {
         return response.status(400).json({ error: 'no video' });
       }
 
-      const screenshots = await videoService.extractFrames(video.buffer, video.originalname, duration ? +duration : undefined);
+      const screenshots = await videoService.extractFrames(video.buffer, video.originalname);
 
       const endTime = performance.now();
 
@@ -159,6 +161,31 @@ const uploadMiddleware = multer({ storage: uploadMemoryStorage });
       }
 
       return response.json({ screenshots: screenshots.map((screenshot) => screenshot.toJSON()), time, expressStartTime });
+    },
+  );
+
+  app.post<'/video-check', RouteParameters<'/video-check'>, VideoCheckResponseBody>(
+    '/video-check',
+    uploadMiddleware.single('video'),
+
+    async (request, response) => {
+      const startTime = performance.now();
+      const video = request.file;
+
+      if (!video) {
+        return response.status(400).json({ error: 'no video' });
+      }
+
+      try {
+        const { result, frames, ms } = await checkVideo(nsfwTensorService, video.buffer, video.originalname);
+        const time = performance.now() - startTime;
+
+        return response.json({ result, frames, ms, time, expressStartTime });
+      } catch (error) {
+        logger.error({ reason: 'VIDEO_CHECK', ...compactError(error) }, 'Video check failed');
+
+        return response.status(500).json({ error: 'video check failed' });
+      }
     },
   );
 

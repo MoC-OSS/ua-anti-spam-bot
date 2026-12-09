@@ -11,7 +11,6 @@ import { logParsedPhotosMiddleware } from '@bot/middleware/log-parsed-photos.mid
 import { onlyNotAdmin } from '@bot/middleware/only-not-admin.middleware';
 import { onlyWhenBotAdmin } from '@bot/middleware/only-when-bot-admin.middleware';
 import { parsePhoto } from '@bot/middleware/parse-photo.middleware';
-import { parseVideoFrames } from '@bot/middleware/parse-video-frames.middleware';
 import { performanceEndMiddleware } from '@bot/middleware/performance-end.middleware';
 import { performanceStartMiddleware } from '@bot/middleware/performance-start.middleware';
 
@@ -21,15 +20,17 @@ import type { DefaultChatSettings } from '@app-types/session';
 /** Properties for the photos composer including the NSFW filter sub-composer. */
 export interface PhotosComposerProperties {
   nsfwFilterComposer: Composer<GrammyContext>;
+  nsfwVideoFilterComposer: Composer<GrammyContext>;
 }
 
 /**
  * Composer that handles photo, sticker, video, animation, and video note messages through the NSFW filter pipeline.
  * @param root0 - Photos composer properties.
- * @param root0.nsfwFilterComposer - Composer that filters NSFW image and video content.
+ * @param root0.nsfwFilterComposer - Composer that checks the photo, sticker or video thumbnail.
+ * @param root0.nsfwVideoFilterComposer - Composer that checks video frames.
  * @returns An object containing the photosComposer and registration helper functions.
  */
-export const getPhotoComposer = ({ nsfwFilterComposer }: PhotosComposerProperties) => {
+export const getPhotoComposer = ({ nsfwFilterComposer, nsfwVideoFilterComposer }: PhotosComposerProperties) => {
   const photosComposer = new Composer<GrammyContext>();
 
   /**
@@ -48,14 +49,6 @@ export const getPhotoComposer = ({ nsfwFilterComposer }: PhotosComposerPropertie
     .filter((context) => onlyWithPhotoFilter(context))
     // Handle performance start
     .use(performanceStartMiddleware);
-
-  /**
-   * Registers a message handler module with correct filter to not make extra checks
-   * @param middlewares - One or more composer or middleware instances to register.
-   */
-  const registerModule = (...middlewares: (Composer<GrammyContext> | GrammyMiddleware)[]) => {
-    readyImageComposer.filter((context) => onlyNotDeletedFilter(context)).use(...middlewares);
-  };
 
   /**
    * Register a module that will be called only if optional settings is enabled
@@ -80,10 +73,9 @@ export const getPhotoComposer = ({ nsfwFilterComposer }: PhotosComposerPropertie
   registerDefaultSettingModule('disableNsfwFilter', nsfwFilterComposer);
 
   /**
-   * Re-register modules that will checks video frames as well
+   * Check video frames when the thumbnail passed
    */
-  registerModule(parseVideoFrames);
-  registerDefaultSettingModule('disableNsfwFilter', nsfwFilterComposer);
+  registerDefaultSettingModule('disableNsfwFilter', nsfwVideoFilterComposer);
 
   readyImageComposer.use(logParsedPhotosMiddleware);
   readyImageComposer.use(performanceEndMiddleware);

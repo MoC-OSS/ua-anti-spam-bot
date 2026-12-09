@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -8,6 +9,31 @@ import ffmpegPath from 'ffmpeg-static';
 import { path as ffprobePath } from 'ffprobe-static';
 import type { FfprobeData } from 'fluent-ffmpeg';
 import ffmpeg from 'fluent-ffmpeg';
+import sharp from 'sharp';
+
+import { compactError } from '@utils/compact-error.util';
+import { logger } from '@utils/logger.util';
+
+import type { SelectedFrame } from './frame-selection';
+import { DECODE_FPS, FRAME_SIZE, FrameSelector, MAX_FRAMES } from './frame-selection';
+
+/** Frame cap of the `/parse-video` response; its callers upload frames to `/image`, which takes 10. */
+const SCREENSHOT_LIMIT = 10;
+const DECODE_TIMEOUT_MS = 60_000;
+const FRAME_BYTES = FRAME_SIZE * FRAME_SIZE * 3;
+
+export interface FrameSelection {
+  /** Raw rgb24 frames of FRAME_SIZE x FRAME_SIZE, in check order. */
+  frames: SelectedFrame[];
+  decoded: number;
+  /** Seconds, measured from decoded frames. */
+  duration: number;
+}
+
+interface VideoProbe {
+  duration?: number;
+  codec?: string;
+}
 
 /**
  * Service that helps to work with video content
@@ -69,48 +95,135 @@ export class VideoService {
   }
 
   /**
-   * Extracts evenly-spaced frames from an MP4 video buffer using ffmpeg.
-   * @param video - MP4 buffer video
-   * @param filename - name to save in fs, should include extension
-   * @param duration - duration of the video
-   * @returns A promise resolving to an array of screenshot buffers, or an empty array if not a video
+   * Selects frames for `/parse-video` and encodes them as JPEG.
+   * @param video - Video file bytes
+   * @param filename - Logical file name, used for the temp file
+   * @returns JPEG frames in check order, or an empty array
    */
-  async extractFrames(video: Buffer, filename: string, duration?: number) {
+  async extractFrames(video: Buffer, filename: string): Promise<Buffer[]> {
+    try {
+      const { frames } = await this.selectFrames(video, filename, () => SCREENSHOT_LIMIT);
+
+      return await Promise.all(
+        frames.map((frame) =>
+          sharp(frame.pixels, { raw: { width: FRAME_SIZE, height: FRAME_SIZE, channels: 3 } })
+            .jpeg()
+            .toBuffer(),
+        ),
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Decodes the video once and selects frames by drift. Never trusts an external duration.
+   * @param video - Video file bytes
+   * @param filename - Logical file name, used for the temp file
+   * @param getBudget - Returns the frame budget once decoding ends
+   * @returns Selected raw frames in check order
+   */
+  async selectFrames(video: Buffer, filename: string, getBudget: () => number = () => MAX_FRAMES): Promise<FrameSelection> {
     await this.ensureSaveFolder();
 
-    let localDuration = duration;
-    const temporaryFileName = this.buildTempFileName(filename);
-    const videoFile = new URL(temporaryFileName, this.saveFolderPath);
+    const videoFile = new URL(this.buildTempFileName(filename), this.saveFolderPath);
 
     // eslint-disable-next-line security/detect-non-literal-fs-filename
     await fsp.writeFile(videoFile, video);
 
     try {
-      if (!localDuration) {
-        try {
-          const fileStat: FfprobeData = await this.getVideoProbe(videoFile);
+      const { duration, codec } = await this.probeVideo(videoFile);
+      const selector = new FrameSelector({ duration });
 
-          if (!fileStat.format.duration || fileStat.format.duration < 0.1) {
-            throw new Error('Video has no duration');
-          }
+      await this.decodeFrames(videoFile, codec === 'vp9', (frame) => selector.push(frame));
 
-          localDuration = fileStat.format.duration;
-        } catch {
-          /**
-           * This is not a video so there is no frames
-           */
-          return [];
-        }
-      }
-
-      try {
-        return await this.takeScreenshotsFs(videoFile, temporaryFileName, localDuration);
-      } catch {
-        return [];
-      }
+      return { frames: selector.result(getBudget()), decoded: selector.decoded, duration: selector.measuredDuration };
     } finally {
       await this.removeTempFile(videoFile);
     }
+  }
+
+  /**
+   * Reads container duration and video codec. Returns empty fields when ffprobe fails.
+   * @param videoFile - Video file
+   * @returns Duration in seconds and codec name
+   */
+  async probeVideo(videoFile: URL): Promise<VideoProbe> {
+    try {
+      const probe = await this.getVideoProbe(videoFile);
+      const stream = probe.streams.find((item) => item.codec_type === 'video');
+      const duration = Number(probe.format.duration);
+
+      return { duration: Number.isFinite(duration) && duration > 0 ? duration : undefined, codec: stream?.codec_name };
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * Streams raw rgb24 frames (8 fps, 299x299) from one ffmpeg pass. Keeps the frames decoded before an error.
+   * @param videoFile - Video file
+   * @param isVp9 - Decode with libvpx-vp9 and put transparency on white (video stickers)
+   * @param onFrame - Receives each frame; the buffer is reused after the call
+   * @returns A promise that resolves when ffmpeg exits
+   */
+  decodeFrames(videoFile: URL, isVp9: boolean, onFrame: (frame: Buffer) => void): Promise<void> {
+    if (!ffmpegPath) {
+      return Promise.reject(new Error('No ffmpeg'));
+    }
+
+    const scale = `fps=${DECODE_FPS},scale=${FRAME_SIZE}:${FRAME_SIZE}:flags=bilinear`;
+    const filter = isVp9 ? `format=rgba,split[a][b];[a]drawbox=c=white:t=fill[bg];[bg][b]overlay=format=auto,format=rgb24,${scale}` : scale;
+    const decoder = isVp9 ? ['-c:v', 'libvpx-vp9'] : [];
+    const input = fileURLToPath(videoFile);
+    const parameters = ['-v', 'error', '-threads', '1', '-filter_threads', '1', ...decoder, '-i', input, '-an', '-vf', filter];
+    const command = ffmpegPath;
+
+    return new Promise((resolve) => {
+      const child = spawn(command, [...parameters, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const pending = Buffer.alloc(FRAME_BYTES);
+      let filled = 0;
+      let errorOutput = '';
+
+      const timer = setTimeout(() => child.kill('SIGKILL'), DECODE_TIMEOUT_MS);
+
+      child.stdout.on('data', (chunk: Buffer) => {
+        let offset = 0;
+
+        while (offset < chunk.length) {
+          const length = Math.min(FRAME_BYTES - filled, chunk.length - offset);
+
+          chunk.copy(pending, filled, offset, offset + length);
+          filled += length;
+          offset += length;
+
+          if (filled === FRAME_BYTES) {
+            onFrame(pending);
+            filled = 0;
+          }
+        }
+      });
+
+      child.stderr.on('data', (chunk: Buffer) => {
+        errorOutput = `${errorOutput}${chunk.toString()}`.slice(-500);
+      });
+
+      child.on('error', (error) => {
+        logger.warn({ reason: 'FFMPEG_DECODE', ...compactError(error) }, 'ffmpeg failed to start');
+        clearTimeout(timer);
+        resolve();
+      });
+
+      child.on('close', (code) => {
+        clearTimeout(timer);
+
+        if (code !== 0) {
+          logger.warn({ reason: 'FFMPEG_DECODE', code, stderr: errorOutput }, 'ffmpeg ended with an error, keeping decoded frames');
+        }
+
+        resolve();
+      });
+    });
   }
 
   /**
@@ -183,74 +296,6 @@ export class VideoService {
       }
 
       await this.removeTempFile(outputVideoPath);
-    }
-  }
-
-  /**
-   * Receives video, video name, and timestamps to generate buffers.
-   *
-   * 1) It calls FFMPEG to capture screenshot on the passed timestamps;<br>
-   * 2) FFMPEG generates them and saves in FS;<br>
-   * 3) It reads these files, deletes, and returns them.
-   * @param videoFile - video file path to process
-   * @param filename - name to save in fs, should include extension
-   * @param duration - duration of the video
-   * @returns A promise resolving to an array of screenshot buffers extracted from the video
-   */
-  async takeScreenshotsFs(videoFile: URL, filename: string, duration: number) {
-    const command = this.spawnCommand();
-
-    /**
-     * Convert video into screenshots and return files
-     */
-    const fileNamePaths = await new Promise<string[]>((resolve, reject) => {
-      let localFileNames: string[] = [];
-
-      command
-        .input(fileURLToPath(videoFile))
-        .on('filenames', (generatedFileNames: string[]) => {
-          localFileNames = generatedFileNames;
-        })
-        .on('error', (error) => {
-          reject(error);
-        })
-        .on('end', () => {
-          resolve(localFileNames);
-        })
-        .screenshots({
-          size: '640x?',
-          filename: `${filename}-%0i.png`,
-          /**
-           * Use explicit second-based timestamps derived from the already-known duration
-           * instead of `count`. When `count` is used, fluent-ffmpeg converts it to percentage
-           * timemarks (e.g. '20%', '40%') which triggers an internal ffprobe call to resolve
-           * them to seconds. That second ffprobe call is the one that exits with code 1.
-           * Passing seconds directly skips the internal probe entirely.
-           */
-          timestamps: (() => {
-            const count = Math.min(10, Math.ceil(duration));
-
-            return Array.from({ length: count }, (_, index) => (duration / count) * (index + 0.5));
-          })(),
-          folder: fileURLToPath(this.saveFolderPath),
-        });
-    });
-
-    /**
-     * Join to have full paths
-     */
-    const fullFileNamePaths = fileNamePaths.map((filePath) => new URL(filePath, this.saveFolderPath));
-
-    /**
-     * Load files from FS
-     */
-    try {
-      return await Promise.all(
-        // eslint-disable-next-line security/detect-non-literal-fs-filename
-        fullFileNamePaths.map((fullPath) => fsp.readFile(fullPath)),
-      );
-    } finally {
-      await Promise.all(fullFileNamePaths.map((fullPath) => this.removeTempFile(fullPath)));
     }
   }
 }

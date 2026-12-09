@@ -8,6 +8,9 @@ import { getNsfwFilterComposer } from '@bot/composers/messages/nsfw-filter.compo
 import { i18n } from '@bot/i18n';
 import { stateMiddleware } from '@bot/middleware/state.middleware';
 import { selfDestructedReply } from '@bot/plugins/self-destructed.plugin';
+import { disableLogsChatTransformer } from '@bot/transformers/disable-logs-chat.transformer';
+
+import { nsfwVerdictCache } from '@services/nsfw-verdict-cache.service';
 
 import type { GrammyContext } from '@app-types/context';
 import { ImageType } from '@app-types/image';
@@ -16,6 +19,10 @@ import type { NsfwTensorPositiveResult } from '@app-types/nsfw';
 import { mockChatSession } from '@test-helpers/session-mocks';
 
 import { handleError } from '@utils/error-handler.util';
+import { logger } from '@utils/logger.util';
+import { videoUtility } from '@utils/video.util';
+
+import { checkVideo } from '@video/video-check.service';
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks (must be at the top level before any vi.mock calls)
@@ -26,7 +33,7 @@ const { mockPredictVideo, mockNsfwTensorService } = vi.hoisted(() => {
 
   return {
     mockPredictVideo: predictVideoFunction,
-    mockNsfwTensorService: { predictVideo: predictVideoFunction },
+    mockNsfwTensorService: { predictVideo: predictVideoFunction, predictFrames: vi.fn(), pendingCount: vi.fn().mockReturnValue(0) },
   };
 });
 
@@ -52,6 +59,7 @@ vi.mock('@shared/config', () => ({
 
 vi.mock('@bot/creator', () => ({
   logsChat: -1_001_111_111_111,
+  secondLogsChat: -1_002_222_222_222,
 }));
 
 vi.mock('@const/logs.const', () => ({
@@ -79,6 +87,24 @@ vi.mock('@utils/generic.util', () => ({
 vi.mock('@message', () => ({
   getDeleteNsfwMessage: vi.fn().mockReturnValue('nsfw-delete-message'),
   nsfwLogsStartMessage: '⚠️ NSFW detected',
+  nsfwNotDeletedLogsMessage: 'The message was not deleted',
+}));
+
+vi.mock('@services/nsfw-verdict-cache.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  nsfwVerdictCache: { get: vi.fn(), set: vi.fn() },
+}));
+
+vi.mock('@utils/video.util', () => ({
+  videoUtility: {
+    isContextWithVideo: vi.fn(),
+    getVideoMeta: vi.fn(),
+    downloadVideo: vi.fn(),
+  },
+}));
+
+vi.mock('@video/video-check.service', () => ({
+  checkVideo: vi.fn(),
 }));
 
 // ---------------------------------------------------------------------------
@@ -110,13 +136,12 @@ const testNullFileState = {
   animation: { file_id: 'anim123', file_unique_id: 'unique_anim', width: 100, height: 100, duration: 2, mime_type: 'video/mp4' },
 };
 
-/** VIDEO state with fileFrames → hasFrames=true */
+/** VIDEO state with a thumbnail */
 const testVideoStateWithFrames = {
   type: ImageType.VIDEO,
   meta: { file_id: 'video123', file_unique_id: 'unique_video', width: 100, height: 100 },
   file: testBuffer,
   video: { file_id: 'video123', file_unique_id: 'unique_video', width: 100, height: 100, duration: 5, mime_type: 'video/mp4' },
-  fileFrames: [testBuffer, testBuffer],
 };
 
 /** STICKER state – single file, no fileFrames */
@@ -134,7 +159,7 @@ const testStickerState = {
   file: testBuffer,
 };
 
-/** VIDEO_STICKER state with fileFrames */
+/** VIDEO_STICKER state with a thumbnail */
 const testVideoStickerState = {
   type: ImageType.VIDEO_STICKER,
   meta: {
@@ -148,7 +173,6 @@ const testVideoStickerState = {
   },
   thumb: { file_id: 'thumb123', file_unique_id: 'unique_thumb', width: 50, height: 50 },
   file: testBuffer,
-  fileFrames: [testBuffer],
 };
 
 /** VIDEO_NOTE state – single file, no fileFrames */
@@ -175,6 +199,8 @@ let chats: Chats<GrammyContext>;
 let user: User<GrammyContext>;
 let group: Supergroup<GrammyContext>;
 let photoState: unknown;
+let shouldFailDelete = false;
+let isLogsChatDisabled = false;
 
 const bot = new Bot<GrammyContext>('mock');
 
@@ -184,7 +210,7 @@ const { chatSession, mockChatSessionMiddleware } = mockChatSession({
   },
 });
 
-const { nsfwFilterComposer } = getNsfwFilterComposer({ nsfwTensorService: mockNsfwTensorService as any });
+const { nsfwFilterComposer, nsfwVideoFilterComposer } = getNsfwFilterComposer({ nsfwTensorService: mockNsfwTensorService as any });
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -201,10 +227,23 @@ describe('nsfwFilterComposer', () => {
     bot.use(async (context, next) => {
       context.state.photo = photoState as any;
 
+      context.api.config.use((previous, method, payload, signal) => {
+        if (shouldFailDelete && method === 'deleteMessage') {
+          return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: message to delete not found' } as any);
+        }
+
+        if (isLogsChatDisabled) {
+          return disableLogsChatTransformer(previous, method, payload, signal);
+        }
+
+        return previous(method, payload, signal);
+      });
+
       return next();
     });
 
     bot.use(nsfwFilterComposer);
+    bot.use(nsfwVideoFilterComposer);
 
     ({ chats } = await prepareBot<GrammyContext>(bot));
 
@@ -221,6 +260,9 @@ describe('nsfwFilterComposer', () => {
     chatSession.chatSettings.disableDeleteMessage = false;
     mockEnvironmentConfig.USE_SERVER = false;
     photoState = undefined;
+    shouldFailDelete = false;
+    isLogsChatDisabled = false;
+    vi.mocked(videoUtility.isContextWithVideo).mockReturnValue(false);
   });
 
   // -------------------------------------------------------------------------
@@ -244,24 +286,6 @@ describe('nsfwFilterComposer', () => {
     });
 
     it('should call next() without prediction when parsedPhoto.file is null', async () => {
-      await user.sendText('test', { chat: group });
-
-      expect(chats.outgoing.length).toEqual(0);
-      expect(mockPredictVideo).not.toHaveBeenCalled();
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // Branch: imageBuffers.length === 0 → next()
-  // -------------------------------------------------------------------------
-
-  describe('empty image buffers', () => {
-    beforeEach(() => {
-      // hasFrames=true but fileFrames array is empty → imageBuffers.length === 0
-      photoState = { ...testVideoStateWithFrames, fileFrames: [] };
-    });
-
-    it('should call next() without prediction when fileFrames is empty', async () => {
       await user.sendText('test', { chat: group });
 
       expect(chats.outgoing.length).toEqual(0);
@@ -388,18 +412,18 @@ describe('nsfwFilterComposer', () => {
   // Branch: hasFrames (parsedPhoto has fileFrames) → reason='frame'
   // -------------------------------------------------------------------------
 
-  describe('photo with fileFrames (hasFrames=true)', () => {
+  describe('video thumbnail', () => {
     beforeEach(() => {
       photoState = testVideoStateWithFrames;
     });
 
-    it('should pass fileFrames as image buffers to nsfwTensorService.predictVideo', async () => {
+    it('should check the thumbnail of a video', async () => {
       await user.sendText('test', { chat: group });
 
-      expect(mockPredictVideo).toHaveBeenCalledWith(testVideoStateWithFrames.fileFrames);
+      expect(mockPredictVideo).toHaveBeenCalledWith([testBuffer]);
     });
 
-    it('should set nsfwResult.reason to "frame" and call sendVideo for VIDEO type when spam', async () => {
+    it('should call sendVideo for VIDEO type when spam', async () => {
       mockPredictVideo.mockResolvedValueOnce(positiveResult);
 
       await user.sendText('test', { chat: group });
@@ -500,6 +524,166 @@ describe('nsfwFilterComposer', () => {
 
       expect(methods).toContain('sendVideoNote');
       expect(methods).toContain('sendMessage');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Delete and logs-chat entry are independent
+  // -------------------------------------------------------------------------
+
+  describe('delete and log', () => {
+    beforeEach(() => {
+      photoState = testVideoStateWithFrames;
+      mockPredictVideo.mockResolvedValue(positiveResult);
+    });
+
+    it('writes the logs-chat entry with the not-deleted line and sends no notice when the delete fails', async () => {
+      shouldFailDelete = true;
+
+      await user.sendText('test', { chat: group });
+
+      const logEntry = chats.outgoing.requests.find((request) => request.method === 'sendVideo');
+
+      expect(logEntry?.payload).toMatchObject({ caption: expect.stringContaining('The message was not deleted') });
+      expect(chats.outgoing.getMethods()).not.toContain('sendMessage');
+      expect(vi.mocked(handleError)).toHaveBeenCalledWith(expect.anything(), 'NSFW_DELETE');
+    });
+
+    it('writes the entry without the not-deleted line after a successful delete', async () => {
+      await user.sendText('test', { chat: group });
+
+      const logEntry = chats.outgoing.requests.find((request) => request.method === 'sendVideo');
+
+      expect(logEntry?.payload).not.toMatchObject({ caption: expect.stringContaining('The message was not deleted') });
+    });
+
+    it('deletes and notifies but writes no logs-chat entry when DISABLE_LOGS_CHAT is on', async () => {
+      isLogsChatDisabled = true;
+
+      await user.sendText('test', { chat: group });
+
+      const methods = chats.outgoing.getMethods();
+
+      expect(methods).toContain('deleteMessage');
+      expect(methods).not.toContain('sendVideo');
+      expect(methods).toContain('sendMessage');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Video frame pass
+  // -------------------------------------------------------------------------
+
+  describe('video frame pass', () => {
+    const videoMeta = { file_id: 'video123', file_unique_id: 'unique_video', width: 100, height: 100, duration: 3, file_size: 1000 };
+    const videoFile = Buffer.from('video-bytes');
+    const checkResult = { result: positiveResult, frames: 2, selected: 5, ms: 10 };
+
+    beforeEach(() => {
+      photoState = { ...testVideoStateWithFrames, file: null };
+      vi.mocked(videoUtility.isContextWithVideo).mockReturnValue(true);
+      vi.mocked(videoUtility.getVideoMeta).mockReturnValue({ video: videoMeta as any, fileName: 'a.mp4' });
+      vi.mocked(videoUtility.downloadVideo).mockReset().mockResolvedValue({ videoFile, videoName: 'unique_video-a.mp4' });
+      vi.mocked(nsfwVerdictCache.get).mockReset().mockResolvedValue(null);
+      vi.mocked(nsfwVerdictCache.set).mockReset().mockResolvedValue();
+      vi.mocked(checkVideo).mockReset().mockResolvedValue(checkResult);
+    });
+
+    it('checks the video locally when USE_SERVER is off, caches the verdict and deletes', async () => {
+      await user.sendText('test', { chat: group });
+
+      expect(checkVideo).toHaveBeenCalledWith(mockNsfwTensorService, videoFile, 'unique_video-a.mp4');
+      expect(nsfwVerdictCache.set).toHaveBeenCalledWith('unique_video', positiveResult);
+      expect(chats.outgoing.getMethods()).toContain('deleteMessage');
+    });
+
+    it('sends one request to /video-check when USE_SERVER is on', async () => {
+      mockEnvironmentConfig.USE_SERVER = true;
+      vi.mocked(axios.post).mockResolvedValue({ data: { result: positiveResult, frames: 1, ms: 5 } });
+
+      await user.sendText('test', { chat: group });
+
+      expect(vi.mocked(axios.post)).toHaveBeenCalledOnce();
+      expect(vi.mocked(axios.post).mock.calls[0][0]).toMatch(/\/video-check$/);
+      expect(checkVideo).not.toHaveBeenCalled();
+      expect(chats.outgoing.getMethods()).toContain('deleteMessage');
+    });
+
+    it('falls back to the local check when the backend fails', async () => {
+      mockEnvironmentConfig.USE_SERVER = true;
+      const backendError = new Error('502');
+
+      vi.mocked(axios.post).mockRejectedValue(backendError);
+
+      await user.sendText('test', { chat: group });
+
+      expect(vi.mocked(handleError)).toHaveBeenCalledWith(backendError, 'API_DOWN');
+      expect(checkVideo).toHaveBeenCalledOnce();
+    });
+
+    it('reuses a cached verdict without a download', async () => {
+      vi.mocked(nsfwVerdictCache.get).mockResolvedValue({ isSpam: true, className: 'Porn', probability: 0.9, deleteRank: 0.85 });
+
+      await user.sendText('test', { chat: group });
+
+      expect(videoUtility.downloadVideo).not.toHaveBeenCalled();
+      expect(checkVideo).not.toHaveBeenCalled();
+      expect(chats.outgoing.getMethods()).toContain('deleteMessage');
+    });
+
+    it('writes one info line per check', async () => {
+      const infoSpy = vi.spyOn(logger, 'info');
+
+      await user.sendText('test', { chat: group });
+
+      expect(infoSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaType: ImageType.VIDEO,
+          reason: 'frame',
+          frames: 2,
+          isSpam: true,
+          cached: false,
+          ms: expect.any(Number),
+        }),
+        'NSFW check',
+      );
+
+      infoSpy.mockRestore();
+    });
+
+    it('skips the check when the download failed', async () => {
+      vi.mocked(videoUtility.downloadVideo).mockResolvedValue({ videoFile: null, videoName: 'x' });
+
+      await user.sendText('test', { chat: group });
+
+      expect(checkVideo).not.toHaveBeenCalled();
+      expect(chats.outgoing.getMethods()).not.toContain('deleteMessage');
+    });
+
+    it('does not cache a check without frames', async () => {
+      vi.mocked(checkVideo).mockResolvedValue({ result: { isSpam: false, predictions: [] } as any, frames: 0, selected: 0, ms: 1 });
+
+      await user.sendText('test', { chat: group });
+
+      expect(nsfwVerdictCache.set).not.toHaveBeenCalled();
+    });
+
+    it('skips the video when the thumbnail was NSFW', async () => {
+      photoState = testVideoStateWithFrames;
+      mockPredictVideo.mockResolvedValue(positiveResult);
+      shouldFailDelete = true;
+
+      await user.sendText('test', { chat: group });
+
+      expect(videoUtility.downloadVideo).not.toHaveBeenCalled();
+    });
+
+    it('skips videos of 20 MB and more', async () => {
+      vi.mocked(videoUtility.getVideoMeta).mockReturnValue({ video: { ...videoMeta, file_size: 20_000_000 } as any, fileName: 'a.mp4' });
+
+      await user.sendText('test', { chat: group });
+
+      expect(nsfwVerdictCache.get).not.toHaveBeenCalled();
     });
   });
 });
