@@ -14,6 +14,7 @@ import type { AlarmEvent } from '@app-types/alarm';
 import type { GrammyBot } from '@app-types/context';
 import type { ChatSession, ChatSessionData } from '@app-types/session';
 
+import { compactError } from '@utils/compact-error.util';
 import { handleError } from '@utils/error-handler.util';
 import { logger } from '@utils/logger.util';
 
@@ -139,7 +140,7 @@ export class AlarmChatService {
             }
           })
           .catch((error) => {
-            logger.error('Error while scheduling the limiter', error);
+            logger.error({ err: compactError(error) }, 'Error while scheduling the limiter');
           });
       }
     });

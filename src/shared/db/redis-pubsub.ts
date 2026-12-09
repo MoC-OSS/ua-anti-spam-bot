@@ -11,6 +11,7 @@ import * as redis from 'redis';
 
 import { environmentConfig } from '@shared/config';
 
+import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 
 /** The Redis pub/sub channel used to broadcast alarm state changes from the server to the bot. */
@@ -25,7 +26,7 @@ export async function createAlarmPublisher() {
   const publisher = redis.createClient({ url: environmentConfig.REDIS_URL });
 
   publisher.on('error', (error) => {
-    logger.error('Alarm Redis publisher error:', error);
+    logger.error({ err: compactError(error) }, 'Alarm Redis publisher error');
   });
 
   await publisher.connect();
@@ -45,7 +46,7 @@ export async function createAlarmSubscriber(handler: (message: string) => void) 
   const subscriber = redis.createClient({ url: environmentConfig.REDIS_URL });
 
   subscriber.on('error', (error) => {
-    logger.error('Alarm Redis subscriber error:', error);
+    logger.error({ err: compactError(error) }, 'Alarm Redis subscriber error');
   });
 
   await subscriber.connect();

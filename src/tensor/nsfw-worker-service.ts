@@ -128,12 +128,34 @@ export class NsfwWorkerService implements NsfwPredictor {
    * @returns Aggregated NSFW prediction result.
    */
   predictVideo(imageArray: Buffer[]): Promise<NsfwTensorResult> {
+    return this.request('predictVideo', imageArray);
+  }
+
+  /**
+   * Classifies raw rgb24 square frames in the worker thread, with early stop.
+   * @param frames - Raw frames in check order
+   * @param size - Frame side in pixels
+   * @returns Aggregated NSFW prediction result.
+   */
+  predictFrames(frames: Buffer[], size: number): Promise<NsfwTensorResult> {
+    return this.request('predictFrames', frames, size);
+  }
+
+  /**
+   * Requests sent to the worker that have not finished yet.
+   * @returns The number of pending requests
+   */
+  pendingCount(): number {
+    return this.pendingRequests.size;
+  }
+
+  private request(type: 'predictFrames' | 'predictVideo', buffers: Buffer[], size?: number): Promise<NsfwTensorResult> {
     const id = String(this.requestCounter);
 
     this.requestCounter += 1;
 
-    // Extract underlying ArrayBuffers so they can be transferred without copying.
-    const transfers: ArrayBuffer[] = imageArray.map((buffer) => {
+    // Copy into own ArrayBuffers so they can be transferred.
+    const transfers: ArrayBuffer[] = buffers.map((buffer) => {
       const ab = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
 
       return ab instanceof ArrayBuffer ? ab : new ArrayBuffer(0);
@@ -142,7 +164,7 @@ export class NsfwWorkerService implements NsfwPredictor {
     return new Promise((resolve, reject) => {
       this.pendingRequests.set(id, { resolve, reject });
 
-      this.worker.postMessage({ type: 'predictVideo', id, buffers: transfers }, transfers);
+      this.worker.postMessage({ type, id, buffers: transfers, size }, transfers);
     });
   }
 
@@ -162,6 +184,8 @@ export const initNsfwWorker = async (): Promise<NsfwPredictor> => {
     // In unit tests the worker is never started; predictVideo is mocked at the test level.
     return {
       predictVideo: () => Promise.resolve({ isSpam: false, predictions: [], highestPrediction: undefined as never }),
+      predictFrames: () => Promise.resolve({ isSpam: false, predictions: [], highestPrediction: undefined as never }),
+      pendingCount: () => 0,
     };
   }
 

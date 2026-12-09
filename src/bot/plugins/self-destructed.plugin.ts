@@ -3,6 +3,7 @@ import type { Context, NextFunction } from 'grammy';
 
 import type { ParseMode } from 'typegram';
 
+import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 
 /** Context flavor that adds self-destructing reply methods to the bot context. */
@@ -52,7 +53,7 @@ const buildReplyWithParseMode =
 
     setTimeout(() => {
       callback(context, replyResult).catch((error) => {
-        logger.error('Cannot self destruct the message. Error:', error);
+        logger.error({ err: compactError(error) }, 'Cannot self destruct the message');
       });
     }, timeout);
 
@@ -80,7 +81,7 @@ const buildReplyPhotoWithParseMode =
 
     setTimeout(() => {
       callback(context, replyResult).catch((error) => {
-        logger.error('Cannot self destruct the message. Error:', error);
+        logger.error({ err: compactError(error) }, 'Cannot self destruct the message');
       });
     }, timeout);
 

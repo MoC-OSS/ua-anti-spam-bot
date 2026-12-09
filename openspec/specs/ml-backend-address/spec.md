@@ -1,7 +1,7 @@
 # ml-backend-address Specification
 
 ## Purpose
-How the bot process builds the address of the ML backend (`/process`, `/swindlers`, `/image`, `/parse-video`) when `USE_SERVER` sends the work there.
+How the bot process builds the address of the ML backend (`/process`, `/swindlers`, `/image`, `/video-check`, and `/parse-video` for bots of an earlier release) when `USE_SERVER` sends the work there.
 
 ## Requirements
 
