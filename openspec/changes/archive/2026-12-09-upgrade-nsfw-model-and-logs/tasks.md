@@ -26,4 +26,4 @@
 ## 5. Verification
 
 - [x] 5.1 `npm run lint` passes
-- [ ] 5.2 Stage: send the same NSFW photo twice and from a second upload; check one media post and text repeats with a link; check that a video note lands in `Porn Other`
+- [x] 5.2 Stage: send the same NSFW photo twice and from a second upload; check one media post and text repeats with a link; check that a video note lands in `Porn Other`
