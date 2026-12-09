@@ -28,6 +28,7 @@ import type {
   TensorResponseBody,
 } from '@app-types/express';
 
+import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 
 import { videoService } from '@video/video.service';
@@ -226,5 +227,5 @@ const uploadMiddleware = multer({ storage: uploadMemoryStorage });
     }
   }
 })().catch((error) => {
-  logger.error('Cannot start server. Reason:', error);
+  logger.error({ err: compactError(error) }, 'Cannot start server');
 });

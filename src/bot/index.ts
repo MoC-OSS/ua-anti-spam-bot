@@ -25,6 +25,7 @@ import * as tf from '@tensorflow/tfjs-node';
 
 import type { GrammyContext } from '@app-types/context';
 
+import { compactError } from '@utils/compact-error.util';
 import { sleep } from '@utils/generic.util';
 import { logger } from '@utils/logger.util';
 
@@ -155,6 +156,6 @@ import { buildShutdownSteps, createShutdown } from './shutdown';
 
   logger.info(`Memory Usage: ${newMemoryUsage.rss / 1024 / 1024} MB`);
 })().catch((error) => {
-  logger.error('FATAL: Bot crashed with error:', error);
+  logger.error({ err: compactError(error) }, 'FATAL: Bot crashed with error');
   throw error;
 });

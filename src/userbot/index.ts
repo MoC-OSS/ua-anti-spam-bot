@@ -9,6 +9,7 @@ import { initSwindlersContainer } from '@services/swindlers.container';
 
 import { initTensor } from '@tensor/tensor.service';
 
+import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 
 import auth from './auth';
@@ -126,6 +127,6 @@ auth()
     }, ms('15s'));
   })
   .catch((error) => {
-    logger.error('Cannot start userbot. Reason:\n', error);
+    logger.error({ err: compactError(error) }, 'Cannot start userbot');
     throw error;
   });
