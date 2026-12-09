@@ -1,18 +1,34 @@
-import type * as Buffer from 'node:buffer';
-
+import type { PhotoSize } from '@grammyjs/types/message';
 import type { NextFunction } from 'grammy';
 
-import axios from 'axios';
 import sharp from 'sharp';
-
-import { environmentConfig } from '@shared/config';
 
 import type { GrammyContext } from '@app-types/context';
 import { ImageType } from '@app-types/image';
 import type { StateImage } from '@app-types/state';
 
+import { downloadTelegramFile } from '@utils/telegram-file.util';
+
+const MAX_PHOTO_SIDE = 1280;
+
 /**
- * Add images into state. Downloads the smallest one and appends into the state.
+ * Picks the largest photo size with both sides within 1280 px, else the smallest size.
+ * @param sizes - Photo sizes from Telegram
+ * @returns The size to check, or undefined when there is none
+ */
+export const selectPhotoSize = (sizes?: PhotoSize[]): PhotoSize | undefined => {
+  if (!sizes || sizes.length === 0) {
+    return undefined;
+  }
+
+  const byArea = sizes.toSorted((first, second) => first.width * first.height - second.width * second.height);
+  const fitting = byArea.filter((size) => size.width <= MAX_PHOTO_SIDE && size.height <= MAX_PHOTO_SIDE);
+
+  return fitting.at(-1) ?? byArea[0];
+};
+
+/**
+ * Add images into state. Downloads the image to check and appends it into the state.
  * @param context - The Grammy context object
  * @param next - The next middleware function in the chain
  * @returns A promise that resolves when the middleware chain completes
@@ -26,8 +42,7 @@ export async function parsePhoto(context: GrammyContext, next: NextFunction) {
     const animation = context.msg?.animation;
     const videoNote = context.msg?.video_note;
 
-    // Get the largest size picture
-    const photoMeta = photo?.[2];
+    const photoMeta = selectPhotoSize(photo);
     // Leaving only a regular sticker, not video and not animated
     const stickerMeta = sticker && !sticker.is_video && !sticker.is_animated ? sticker : null;
     // Video and animated stickers
@@ -56,17 +71,7 @@ export async function parsePhoto(context: GrammyContext, next: NextFunction) {
       imageType = ImageType.VIDEO_NOTE;
     }
 
-    const photoFile = imageMeta
-      ? await context.api.getFile(videoStickerMeta?.thumbnail?.file_id || imageMeta.file_id).then((photoResponse) =>
-          photoResponse.file_path
-            ? axios
-                .get<Buffer>(`https://api.telegram.org/file/bot${environmentConfig.BOT_TOKEN}/${photoResponse.file_path}`, {
-                  responseType: 'arraybuffer',
-                })
-                .then((response) => response.data)
-            : null,
-        )
-      : null;
+    const photoFile = imageMeta ? await downloadTelegramFile(context.api, videoStickerMeta?.thumbnail?.file_id || imageMeta.file_id) : null;
 
     context.state.photo = {
       meta: videoStickerMeta ?? imageMeta,
