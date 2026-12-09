@@ -165,7 +165,11 @@ export const saveNsfwMessage = async (context: GrammyContext, isDeleted: boolean
   ].join('');
 
   const sendText = (extra: string) =>
-    context.api.sendMessage(logsChat, `${text}\n\n${extra}`, { parse_mode: 'HTML', message_thread_id: threadId });
+    context.api.sendMessage(logsChat, `${text}\n\n${extra}`, {
+      parse_mode: 'HTML',
+      message_thread_id: threadId,
+      link_preview_options: { is_disabled: true },
+    });
 
   if (context.chat && environmentConfig.NSFW_LOGS_TEXT_ONLY_CHAT_IDS.includes(context.chat.id)) {
     await sendText(nsfwDenyListLogsMessage);
