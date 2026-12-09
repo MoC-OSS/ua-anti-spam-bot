@@ -205,6 +205,41 @@ describe('wrapperErrorHandler', () => {
       expect(text).not.toContain('bot1:AbC');
     });
 
+    it('limits logs-chat reports to one per message and 5 per minute', async () => {
+      vi.useFakeTimers();
+      vi.advanceTimersByTime(120_000);
+
+      const context = buildMockContext();
+
+      const fail = (message: string) =>
+        wrapperErrorHandler(
+          vi.fn(async () => {
+            throw new Error(message);
+          }),
+        )(
+          context,
+          vi.fn(() => Promise.resolve()),
+        );
+
+      await fail('same');
+      await fail('same');
+      expect(context.api.sendMessage).toHaveBeenCalledTimes(1);
+
+      await fail('other 1');
+      await fail('other 2');
+      await fail('other 3');
+      await fail('other 4');
+      await fail('other 5');
+
+      expect(context.api.sendMessage).toHaveBeenCalledTimes(5);
+
+      vi.advanceTimersByTime(60_000);
+      await fail('same');
+      expect(context.api.sendMessage).toHaveBeenCalledTimes(6);
+
+      vi.useRealTimers();
+    });
+
     it('should not throw when callback is falsy (logs the error and calls next)', async () => {
       const next = vi.fn(() => Promise.resolve());
       const context = buildMockContext();
