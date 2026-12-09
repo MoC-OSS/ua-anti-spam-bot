@@ -15,7 +15,7 @@ The model package is also old. nsfwjs 4.4.0 has the same model weights, a 41 MB 
 - **Logs-chat dedup.**
   - Each NSFW entry gets a media key:
     - the Telegram `file_unique_id`;
-    - a 64-bit perceptual hash (pHash) of the checked image: the photo, or for video media the frame that crossed the threshold.
+    - a 64-bit perceptual hash (pHash) of the checked image: the photo or sticker, or for video media the thumbnail.
   - The first entry for a key sends the media and shows the hash.
   - A repeat within 30 days sends a text-only entry. It shows the same hash and a link to the first entry.
   - Keys live in Redis and are written with `SET NX EX`.

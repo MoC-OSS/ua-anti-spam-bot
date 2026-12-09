@@ -12,7 +12,7 @@
   | animation, video | `sendVideo` |
   | video note | `sendVideoNote` and a reply text |
 
-- **What the filter keeps.** The checked image lives in `context.state.photo`. For video media this is the thumbnail. After `fix-nsfw-media-checks`, the frame that crossed the threshold is also available.
+- **What the filter keeps.** The checked image lives in `context.state.photo`. For video media this is the thumbnail. The frames stay where they were checked: the backend answers `/video-check` with the verdict only, without pixels.
 - **The logs chat.** One forum serves stage and production. The owner's account created the topic `Porn Other` there: thread id 2807123.
 - **Earlier measurements:**
   - nsfwjs 4.2.1 and 4.4.0 ship identical weights, and InceptionV3 predictions match to 6 decimals (E-001).
@@ -37,10 +37,10 @@
    - `nsfw:log:fu:<file_unique_id>`;
    - `nsfw:log:ph:<pHash hex>`.
 
-   Either hit means the media is a repeat. A first post writes both keys with `SET NX EX 2592000` (30 days). The value is the logs-chat message link (`https://t.me/c/<internal id>/<thread>/<message id>`). The pHash comes from the checked image: the photo, the sticker image, or the video frame that crossed the threshold, falling back to the thumbnail.
+   Either hit means the media is a repeat. A first post writes both keys with `SET NX EX 2592000` (30 days). The value is the logs-chat message link (`https://t.me/c/<internal id>/<thread>/<message id>`). The pHash comes from the image the bot holds: the photo, the sticker image, or for video media the thumbnail. The frame that crossed the threshold is not used: on production it exists only on the backend, and adding pixels to the `/video-check` response would grow every answer for a logs-only feature. A video without a thumbnail gets only the `file_unique_id` key. The `file_unique_id` is the one of the checked photo size, the sticker, or the video, animation or video-note file.
    - *Alternative:* sha256 of the bytes. Rejected: Telegram clients re-encode, so sha256 matched only 0.1 % of pairs (E-004).
 2. **pHash.**
-   - Steps: 32x32 grayscale via `sharp`, then a DCT, then the top-left 8x8 block without DC, compared with the median. Pure TypeScript, no new dependency.
+   - Steps: 32x32 grayscale via `sharp` (alpha removed, `fit: fill`), then a 2-D DCT-II, then the top-left 8x8 block. Each of the 64 coefficients is compared with the median of the 63 coefficients without DC; bits are packed row by row, most significant bit first, into 16 hex characters. Pure TypeScript, no new dependency (`src/shared/utils/phash.util.ts`).
    - Flat-image guard: an image whose 32x32 grayscale standard deviation is below 8 gets no pHash key. Flat images collide too easily.
    - Speed: 2–8 ms per image (E-004).
 3. **Race.** The first-post write uses `SET NX` on the `file_unique_id` key before the media is sent. A second update for the same media that arrives meanwhile sees the key and sends text. The text entry then links to the first post once it is known, or names only the hash while the first post is still in flight. If the media send fails after the claim, the keys are deleted, so the next copy posts media.
@@ -54,11 +54,13 @@
    - `LOGS_CHAT_THREAD_IDS` gains `PORN_OTHER: 2807123`.
    - Routing: photos and videos go to `PORN`; stickers, video stickers, animations and video notes go to `PORN_OTHER`.
    - `create-logs-chat.composer.ts` gains the topic, so a newly created logs chat matches.
-6. **Text-entry format.** It is the same caption as the media entry. The media line is replaced by `media hash <hex>` and `first: <link>`, or by the deny-list line. The hash is printed in `<code>` so that search in the logs chat finds every entry of one image.
+6. **Text-entry format.** One builder makes the entry for every media type: `Looks like nsfw <type> by <preview|frame>[ from <set> sticker-pack] (<p>%) from <class> by user <user>:`, the chat, the caption (HTML-escaped, at most 500 characters) and, after a failed delete, the not-deleted line. A first entry adds `media hash <code><hex></code>`. A repeat is a text message with `media hash <code><hex></code>` and `first: <link>` (each line only when known). A deny-list entry ends with `Media hidden: this chat is in the NSFW logs deny list`. The hash is printed in `<code>` so that search in the logs chat finds every entry of one image. The link points to the media message (for stickers and video notes, the sticker or note itself).
 7. **nsfwjs 4.4.0.**
-   - The import uses the per-model subpath for InceptionV3 (`nsfwjs/models/inception_v3`, as the package exports declare), and `nsfw.load` gets the InceptionV3 definition.
-   - `MobileNetV2` for `ENV=local` stays unless the subpath API cannot load it; local then also uses InceptionV3 (slower start only).
-   - A test classifies fixed images and compares the result with the values recorded on 4.2.1.
+   - `load` comes from `nsfwjs/core` with `modelDefinitions: [InceptionV3Model, MobileNetV2Model]` from `nsfwjs/models/inception_v3` and `nsfwjs/models/mobilenet_v2`. The definitions load weights lazily, so only the chosen model is read. `MobileNetV2` stays for `ENV=local`.
+   - The project resolves types with `moduleResolution: node`, which ignores package `exports`; `src/shared/types/nsfwjs-subpaths.d.ts` maps the three subpaths to their declaration files. Runtime resolution (tsx, Node) uses the `exports` map.
+   - The worker thread runs under Node's own type stripping without the tsx resolver, so it imports the nsfwjs subpaths directly instead of the shared `src/tensor/nsfw-model.ts`.
+   - 4.4.0 imports `buffer` instead of `buffer/`, so `patches/nsfwjs+4.2.1.patch` is removed.
+   - `tests/tensor/nsfw-model.spec.ts` classifies four synthetic images (`tests/helpers/nsfw-fixture-images.ts`) with both models and compares every class with the values recorded on 4.2.1 (`tests/fixtures/nsfwjs-4.2.1-predictions.json`, tolerance 1e-4). The values match, so the verdict cache keeps its key `nsfw:verdict:v1:`.
 
 ## Risks / Trade-offs
 
