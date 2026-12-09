@@ -145,6 +145,18 @@ describe('parsePhoto middleware', () => {
       expect(next).toHaveBeenCalledOnce();
     });
 
+    it('should set imageType=VIDEO without a download when a video has no thumbnail', async () => {
+      const context = createMockContext({
+        video: { file_id: 'video-id', file_unique_id: 'vid1', width: 1280, height: 720, duration: 10 },
+      });
+
+      await parsePhoto(context, next as unknown as NextFunction);
+
+      expect((context.state.photo as any).type).toBe(ImageType.VIDEO);
+      expect((context.state.photo as any).file).toBeNull();
+      expect(context.api.getFile).not.toHaveBeenCalled();
+    });
+
     it('should set imageType=ANIMATION when animation with thumbnail is present', async () => {
       const context = createMockContext({
         animation: {

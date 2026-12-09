@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -11,15 +10,16 @@ import type { FfprobeData } from 'fluent-ffmpeg';
 import ffmpeg from 'fluent-ffmpeg';
 import sharp from 'sharp';
 
-import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 
 import type { SelectedFrame } from './frame-selection';
 import { DECODE_FPS, FRAME_SIZE, FrameSelector, MAX_FRAMES } from './frame-selection';
+import { runProcess } from './run-process';
 
 /** Frame cap of the `/parse-video` response; its callers upload frames to `/image`, which takes 10. */
 const SCREENSHOT_LIMIT = 10;
-const DECODE_TIMEOUT_MS = 60_000;
+const DECODE_TIMEOUT_MS = 45_000;
+const PROBE_TIMEOUT_MS = 10_000;
 const FRAME_BYTES = FRAME_SIZE * FRAME_SIZE * 3;
 
 export interface FrameSelection {
@@ -28,6 +28,14 @@ export interface FrameSelection {
   decoded: number;
   /** Seconds, measured from decoded frames. */
   duration: number;
+  /** Frame budget the selection used. */
+  budget: number;
+  /** ffmpeg exited 0 without a timeout, abort or decode error. */
+  complete: boolean;
+}
+
+export interface DecodeResult {
+  complete: boolean;
 }
 
 interface VideoProbe {
@@ -121,9 +129,15 @@ export class VideoService {
    * @param video - Video file bytes
    * @param filename - Logical file name, used for the temp file
    * @param getBudget - Returns the frame budget once decoding ends
+   * @param signal - Stops ffprobe and ffmpeg when aborted
    * @returns Selected raw frames in check order
    */
-  async selectFrames(video: Buffer, filename: string, getBudget: () => number = () => MAX_FRAMES): Promise<FrameSelection> {
+  async selectFrames(
+    video: Buffer,
+    filename: string,
+    getBudget: () => number = () => MAX_FRAMES,
+    signal?: AbortSignal,
+  ): Promise<FrameSelection> {
     await this.ensureSaveFolder();
 
     const videoFile = new URL(this.buildTempFileName(filename), this.saveFolderPath);
@@ -132,25 +146,43 @@ export class VideoService {
     await fsp.writeFile(videoFile, video);
 
     try {
-      const { duration, codec } = await this.probeVideo(videoFile);
+      const { duration, codec } = await this.probeVideo(videoFile, signal);
       const selector = new FrameSelector({ duration });
+      const { complete } = await this.decodeFrames(videoFile, codec === 'vp9', (frame) => selector.push(frame), signal);
+      const budget = getBudget();
 
-      await this.decodeFrames(videoFile, codec === 'vp9', (frame) => selector.push(frame));
-
-      return { frames: selector.result(getBudget()), decoded: selector.decoded, duration: selector.measuredDuration };
+      return { frames: selector.result(budget), decoded: selector.decoded, duration: selector.measuredDuration, budget, complete };
     } finally {
       await this.removeTempFile(videoFile);
     }
   }
 
   /**
-   * Reads container duration and video codec. Returns empty fields when ffprobe fails.
+   * Reads container duration and video codec within 10 s. Returns empty fields when ffprobe fails or times out.
    * @param videoFile - Video file
+   * @param signal - Stops ffprobe when aborted
    * @returns Duration in seconds and codec name
    */
-  async probeVideo(videoFile: URL): Promise<VideoProbe> {
+  async probeVideo(videoFile: URL, signal?: AbortSignal): Promise<VideoProbe> {
+    if (!ffprobePath) {
+      return {};
+    }
+
+    const chunks: Buffer[] = [];
+    const parameters = ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', fileURLToPath(videoFile)];
+
+    const { code } = await runProcess(ffprobePath, parameters, {
+      timeoutMs: PROBE_TIMEOUT_MS,
+      signal,
+      onStdout: (chunk) => chunks.push(chunk),
+    });
+
+    if (code !== 0) {
+      return {};
+    }
+
     try {
-      const probe = await this.getVideoProbe(videoFile);
+      const probe = JSON.parse(Buffer.concat(chunks).toString()) as FfprobeData;
       const stream = probe.streams.find((item) => item.codec_type === 'video');
       const duration = Number(probe.format.duration);
 
@@ -161,15 +193,16 @@ export class VideoService {
   }
 
   /**
-   * Streams raw rgb24 frames (8 fps, 299x299) from one ffmpeg pass. Keeps the frames decoded before an error.
+   * Streams raw rgb24 frames (8 fps, 299x299) from one ffmpeg pass within 45 s. Keeps the frames decoded before an error.
    * @param videoFile - Video file
    * @param isVp9 - Decode with libvpx-vp9 and put transparency on white (video stickers)
    * @param onFrame - Receives each frame; the buffer is reused after the call
-   * @returns A promise that resolves when ffmpeg exits
+   * @param signal - Stops ffmpeg when aborted
+   * @returns Whether the decode was complete
    */
-  decodeFrames(videoFile: URL, isVp9: boolean, onFrame: (frame: Buffer) => void): Promise<void> {
+  async decodeFrames(videoFile: URL, isVp9: boolean, onFrame: (frame: Buffer) => void, signal?: AbortSignal): Promise<DecodeResult> {
     if (!ffmpegPath) {
-      return Promise.reject(new Error('No ffmpeg'));
+      throw new Error('No ffmpeg');
     }
 
     const scale = `fps=${DECODE_FPS},scale=${FRAME_SIZE}:${FRAME_SIZE}:flags=bilinear`;
@@ -177,17 +210,13 @@ export class VideoService {
     const decoder = isVp9 ? ['-c:v', 'libvpx-vp9'] : [];
     const input = fileURLToPath(videoFile);
     const parameters = ['-v', 'error', '-threads', '1', '-filter_threads', '1', ...decoder, '-i', input, '-an', '-vf', filter];
-    const command = ffmpegPath;
+    const pending = Buffer.alloc(FRAME_BYTES);
+    let filled = 0;
 
-    return new Promise((resolve) => {
-      const child = spawn(command, [...parameters, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
-      const pending = Buffer.alloc(FRAME_BYTES);
-      let filled = 0;
-      let errorOutput = '';
-
-      const timer = setTimeout(() => child.kill('SIGKILL'), DECODE_TIMEOUT_MS);
-
-      child.stdout.on('data', (chunk: Buffer) => {
+    const result = await runProcess(ffmpegPath, [...parameters, '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], {
+      timeoutMs: DECODE_TIMEOUT_MS,
+      signal,
+      onStdout: (chunk) => {
         let offset = 0;
 
         while (offset < chunk.length) {
@@ -202,28 +231,24 @@ export class VideoService {
             filled = 0;
           }
         }
-      });
-
-      child.stderr.on('data', (chunk: Buffer) => {
-        errorOutput = `${errorOutput}${chunk.toString()}`.slice(-500);
-      });
-
-      child.on('error', (error) => {
-        logger.warn({ reason: 'FFMPEG_DECODE', ...compactError(error) }, 'ffmpeg failed to start');
-        clearTimeout(timer);
-        resolve();
-      });
-
-      child.on('close', (code) => {
-        clearTimeout(timer);
-
-        if (code !== 0) {
-          logger.warn({ reason: 'FFMPEG_DECODE', code, stderr: errorOutput }, 'ffmpeg ended with an error, keeping decoded frames');
-        }
-
-        resolve();
-      });
+      },
     });
+
+    const isComplete = result.code === 0 && !result.timedOut && !result.aborted && result.stderr.trim() === '';
+
+    if (!isComplete && !result.aborted) {
+      logger.warn(
+        {
+          reason: 'FFMPEG_DECODE',
+          code: result.code,
+          timedOut: result.timedOut,
+          stderr: result.stderr.replaceAll(input, '<input>').replaceAll(path.basename(input), '<input>'),
+        },
+        'ffmpeg decode incomplete, keeping decoded frames',
+      );
+    }
+
+    return { complete: isComplete };
   }
 
   /**

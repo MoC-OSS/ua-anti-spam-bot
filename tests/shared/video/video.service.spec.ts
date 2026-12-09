@@ -135,16 +135,12 @@ describe('VideoService', () => {
       const unlinkSpy = vi.spyOn(fsp, 'unlink').mockResolvedValue();
 
       vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
-
-      vi.spyOn(service, 'getVideoProbe').mockResolvedValue({
-        format: { duration: 2 },
-        streams: [{ codec_type: 'video', codec_name: 'vp9' }],
-      } as never);
+      vi.spyOn(service, 'probeVideo').mockResolvedValue({ duration: 2, codec: 'vp9' });
 
       const decodeSpy = vi.spyOn(service, 'decodeFrames').mockImplementation((_file, _isVp9, onFrame) => {
         onFrame(Buffer.alloc(299 * 299 * 3));
 
-        return Promise.resolve();
+        return Promise.resolve({ complete: true });
       });
 
       const result = await service.selectFrames(Buffer.from('video'), 'clip.webm');
@@ -152,37 +148,57 @@ describe('VideoService', () => {
 
       expect(fileURLToPath(writtenFile as URL)).not.toMatch(/\/clip\.webm$/);
       expect(decodeSpy.mock.calls[0]?.[1]).toBe(true);
-      expect(result).toMatchObject({ decoded: 1, duration: 0.125 });
+      expect(result).toMatchObject({ decoded: 1, duration: 0.125, budget: 32, complete: true });
       expect(result.frames).toHaveLength(1);
       expect(unlinkSpy).toHaveBeenCalledWith(writtenFile);
     });
 
-    it('still decodes when ffprobe fails', async () => {
+    it('still decodes when ffprobe gives nothing and reports an incomplete decode', async () => {
       vi.spyOn(fsp, 'writeFile').mockResolvedValue();
       vi.spyOn(fsp, 'unlink').mockResolvedValue();
       vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
-      vi.spyOn(service, 'getVideoProbe').mockRejectedValue(new Error('ffprobe failed'));
+      vi.spyOn(service, 'probeVideo').mockResolvedValue({});
 
-      const decodeSpy = vi.spyOn(service, 'decodeFrames').mockResolvedValue();
+      const decodeSpy = vi.spyOn(service, 'decodeFrames').mockResolvedValue({ complete: false });
 
-      await expect(service.selectFrames(Buffer.from('video'), 'clip.mp4')).resolves.toMatchObject({ frames: [], decoded: 0 });
+      await expect(service.selectFrames(Buffer.from('video'), 'clip.mp4', () => 16)).resolves.toMatchObject({
+        frames: [],
+        decoded: 0,
+        budget: 16,
+        complete: false,
+      });
+
       expect(decodeSpy.mock.calls[0]?.[1]).toBe(false);
     });
   });
 
+  describe('probeVideo', () => {
+    it('returns empty fields when ffprobe cannot run', async () => {
+      await expect(service.probeVideo(new URL('probe.mp4', service.saveFolderPath))).resolves.toEqual({});
+    });
+  });
+
   describe('extractFrames', () => {
-    it('encodes selected frames as JPEG with at most 10 frames', async () => {
-      const selectSpy = vi.spyOn(service, 'selectFrames').mockResolvedValue({
-        frames: [{ pixels: Buffer.alloc(299 * 299 * 3), time: 0, drift: 0, forced: true }],
-        decoded: 1,
-        duration: 0.125,
+    it('caps more than 10 selected candidates at 10 JPEG frames', async () => {
+      vi.spyOn(fsp, 'writeFile').mockResolvedValue();
+      vi.spyOn(fsp, 'unlink').mockResolvedValue();
+      vi.spyOn(service, 'ensureSaveFolder').mockResolvedValue();
+      vi.spyOn(service, 'probeVideo').mockResolvedValue({ duration: 5 });
+
+      // 40 frames at 8 fps that alternate black and white: a drift take every 0.25 s gives 20 candidates
+      vi.spyOn(service, 'decodeFrames').mockImplementation((_file, _isVp9, onFrame) => {
+        for (let index = 0; index < 40; index += 1) {
+          onFrame(Buffer.alloc(299 * 299 * 3, index % 2 === 0 ? 0 : 255));
+        }
+
+        return Promise.resolve({ complete: true });
       });
 
+      const selection = await service.selectFrames(Buffer.from('video'), 'clip.mp4', () => 100);
       const result = await service.extractFrames(Buffer.from('video'), 'clip.mp4');
-      const getBudget = selectSpy.mock.calls[0]?.[2];
 
-      expect(getBudget?.()).toBe(10);
-      expect(result).toHaveLength(1);
+      expect(selection.frames.length).toBeGreaterThan(10);
+      expect(result).toHaveLength(10);
       expect(result[0].subarray(0, 2)).toEqual(Buffer.from('ffd8', 'hex'));
     });
 

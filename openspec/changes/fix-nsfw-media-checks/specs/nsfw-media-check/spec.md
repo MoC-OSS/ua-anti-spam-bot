@@ -62,11 +62,19 @@ The filter SHALL decode video stickers with their transparency and SHALL put the
 - **THEN** the transparent pixels reach the model as white
 
 ### Requirement: Frame budget
-The filter SHALL check at most 32 frames per video. While the inference queue holds more than 2 requests, the limit SHALL be 16. Above the limit, the filter SHALL keep the first frame, then forced frames, then the frames with the largest difference.
+The filter SHALL check at most 32 frames per video. While the inference queue holds more than 2 requests, the limit SHALL be 16. Above the limit, the filter SHALL keep the first frame, give the frames with the largest difference half of the remaining room (rounded up), and fill the rest with forced frames spread evenly in time. Room that one kind cannot use SHALL go to the other kind.
 
 #### Scenario: Idle backend
 - **WHEN** a video gives 40 candidate frames and the queue holds 0 requests
 - **THEN** at most 32 frames are checked
+
+#### Scenario: Many forced frames
+- **WHEN** a long video gives 20 forced frames and 20 drift frames and the limit is 16
+- **THEN** the first frame, the 8 drift frames with the largest difference and 7 forced frames spread over the clip are checked
+
+#### Scenario: Few drift frames
+- **WHEN** a video gives 2 drift frames and 30 forced frames and the limit is 16
+- **THEN** both drift frames are checked and forced frames fill the remaining room
 
 #### Scenario: Busy backend
 - **WHEN** the queue holds 3 requests
@@ -98,12 +106,35 @@ When `USE_SERVER` is on, the bot SHALL send the video file to the backend in one
 - **WHEN** `USE_SERVER` is off
 - **THEN** the bot checks the video locally
 
+#### Scenario: Local check fails
+- **WHEN** the local check throws
+- **THEN** the bot logs one compact line and the message passes on to the next handler
+
+### Requirement: Video check limits
+The backend SHALL stop ffprobe after 10 s and ffmpeg after 45 s and SHALL use the frames decoded until then. It SHALL accept video uploads up to 20 MB and run at most 2 video checks at a time; a further request SHALL get status 503 at once. When the client disconnects, the backend SHALL stop decoding and skip inference. The bot SHALL wait up to 90 s for the backend answer.
+
+#### Scenario: Busy backend
+- **WHEN** 2 video checks are running and a third request arrives
+- **THEN** the backend answers 503 and the bot checks the video locally
+
+#### Scenario: Slow decode
+- **WHEN** decoding runs longer than 45 s
+- **THEN** ffmpeg is stopped, the decoded frames are checked, and a clean verdict is not cached
+
+#### Scenario: Hanging ffprobe
+- **WHEN** ffprobe does not answer within 10 s
+- **THEN** it is stopped and the check runs with an unknown duration and codec
+
 ### Requirement: Verdict cache
-The filter SHALL store the verdict of a completed video check for 7 days, keyed by the file's `file_unique_id`. A later message with the same file SHALL reuse the verdict without a download. A cache error SHALL count as a miss.
+The filter SHALL store an NSFW video verdict for 7 days under a versioned key with the file's `file_unique_id`. It SHALL store a clean verdict only when the decode ended without an error, timeout or abort and used the full budget of 32 frames. A later message with the same file SHALL reuse the verdict without a download. A cache error SHALL count as a miss.
 
 #### Scenario: Same video sent again
 - **WHEN** a video with a stored NSFW verdict is sent again
 - **THEN** the filter deletes it without a download and without inference
+
+#### Scenario: Clean verdict of an incomplete check
+- **WHEN** a video is clean but ffmpeg hit its deadline or the budget was 16
+- **THEN** the verdict is not stored and the next copy of the video is checked again
 
 #### Scenario: Cache unavailable
 - **WHEN** reading the cache fails

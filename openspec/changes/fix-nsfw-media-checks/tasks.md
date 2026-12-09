@@ -28,6 +28,13 @@
 - [x] 5.2 Make delete and logs-chat entry independent and add the "not deleted" line; verify `nsfw-filter.composer.spec.ts` covers a failing delete that still logs and sends no notice
 - [x] 5.3 Add `nsfwVideoFilterComposer` (skip after an NSFW thumbnail, cache, download, `/video-check` with local fallback, one info line per check) and register it in `photos.composer.ts` in place of `parseVideoFrames`; remove `parse-video-frames.middleware.ts`; verify `nsfw-filter.composer.spec.ts` covers server, fallback, cache hit, failed download and the log line
 
-## 6. Verification
+## 6. Limits and cache completeness
 
-- [x] 6.1 Run `npm run lint` (ESLint, `tsc`, tests) and `openspec validate fix-nsfw-media-checks --strict`, and verify both pass
+- [x] 6.1 Run ffprobe (10 s) and ffmpeg (45 s) through `runProcess` (deadline, abort signal, stderr tail) and strip the temp path from the `FFMPEG_DECODE` warning; verify `tests/shared/video/run-process.spec.ts` and the real-ffmpeg spec
+- [x] 6.2 Move `/video-check` into `src/server/video-check.router.ts` with a 20 MB upload limit, at most 2 checks in flight (503 beyond) and abort on client disconnect; verify `tests/server/video-check.router.spec.ts`
+- [x] 6.3 Return `complete` from the selection and the check; cache clean verdicts only when complete with the full budget, use key `nsfw:verdict:v1:`, set the bot timeout to 90 s and log a failed local check once; verify `nsfw-filter.composer.spec.ts`, `video-check.service.spec.ts` and `nsfw-verdict-cache.service.spec.ts`
+- [x] 6.4 Send a video without a thumbnail to the frame check; verify `parse-photo.middleware.spec.ts`
+
+## 7. Verification
+
+- [x] 7.1 Run `npm run lint` (ESLint, `tsc`, tests) and `openspec validate fix-nsfw-media-checks --strict`, and verify both pass

@@ -577,7 +577,7 @@ describe('nsfwFilterComposer', () => {
   describe('video frame pass', () => {
     const videoMeta = { file_id: 'video123', file_unique_id: 'unique_video', width: 100, height: 100, duration: 3, file_size: 1000 };
     const videoFile = Buffer.from('video-bytes');
-    const checkResult = { result: positiveResult, frames: 2, selected: 5, ms: 10 };
+    const checkResult = { result: positiveResult, frames: 2, selected: 5, ms: 10, complete: false };
 
     beforeEach(() => {
       photoState = { ...testVideoStateWithFrames, file: null };
@@ -660,12 +660,57 @@ describe('nsfwFilterComposer', () => {
       expect(chats.outgoing.getMethods()).not.toContain('deleteMessage');
     });
 
-    it('does not cache a check without frames', async () => {
-      vi.mocked(checkVideo).mockResolvedValue({ result: { isSpam: false, predictions: [] } as any, frames: 0, selected: 0, ms: 1 });
+    it('does not cache a clean verdict of an incomplete check', async () => {
+      vi.mocked(checkVideo).mockResolvedValue({
+        result: { isSpam: false, predictions: [] } as any,
+        frames: 3,
+        selected: 3,
+        ms: 1,
+        complete: false,
+      });
 
       await user.sendText('test', { chat: group });
 
       expect(nsfwVerdictCache.set).not.toHaveBeenCalled();
+    });
+
+    it('caches a clean verdict of a complete check', async () => {
+      const clean = { isSpam: false, predictions: [] } as any;
+
+      vi.mocked(checkVideo).mockResolvedValue({ result: clean, frames: 3, selected: 3, ms: 1, complete: true });
+
+      await user.sendText('test', { chat: group });
+
+      expect(nsfwVerdictCache.set).toHaveBeenCalledWith('unique_video', clean);
+    });
+
+    it('does not cache a clean verdict from a backend without the complete field', async () => {
+      mockEnvironmentConfig.USE_SERVER = true;
+      vi.mocked(axios.post).mockResolvedValue({ data: { result: { isSpam: false, predictions: [] }, frames: 3, ms: 5 } });
+
+      await user.sendText('test', { chat: group });
+
+      expect(nsfwVerdictCache.set).not.toHaveBeenCalled();
+    });
+
+    it('logs a failed local check and continues', async () => {
+      const localError = new Error('worker crashed');
+
+      vi.mocked(checkVideo).mockRejectedValue(localError);
+
+      await user.sendText('test', { chat: group });
+
+      expect(vi.mocked(handleError)).toHaveBeenCalledExactlyOnceWith(localError, 'NSFW_VIDEO_CHECK');
+      expect(chats.outgoing.getMethods()).not.toContain('deleteMessage');
+    });
+
+    it('calls the backend with a 90 s timeout', async () => {
+      mockEnvironmentConfig.USE_SERVER = true;
+      vi.mocked(axios.post).mockResolvedValue({ data: { result: positiveResult, frames: 1, ms: 5 } });
+
+      await user.sendText('test', { chat: group });
+
+      expect(vi.mocked(axios.post).mock.calls[0][2]).toMatchObject({ timeout: 90_000 });
     });
 
     it('skips the video when the thumbnail was NSFW', async () => {

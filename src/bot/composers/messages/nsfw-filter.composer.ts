@@ -6,6 +6,7 @@ import FormData from 'form-data';
 import { logsChat } from '@bot/creator';
 
 import { LOGS_CHAT_THREAD_IDS } from '@const/logs.const';
+import { MAX_VIDEO_SIZE } from '@const/telegram.const';
 
 import { getDeleteNsfwMessage, nsfwLogsStartMessage, nsfwNotDeletedLogsMessage } from '@message';
 
@@ -30,11 +31,8 @@ import { checkVideo } from '@video/video-check.service';
 
 const host = getBackendUrl(environmentConfig);
 
-/**
- * Bots can download files up to 20 MB: https://core.telegram.org/bots/api#getfile
- */
-const MAX_VIDEO_SIZE = 20_000_000;
-const VIDEO_CHECK_TIMEOUT_MS = 60_000;
+/** Longer than the backend decode cap (45 s) plus inference, so the bot does not give up first. */
+const VIDEO_CHECK_TIMEOUT_MS = 90_000;
 
 interface NsfwCheckLog {
   mediaType: string;
@@ -290,9 +288,16 @@ export const getNsfwFilterComposer = ({ nsfwTensorService }: NsfwFilterComposerP
     return next();
   });
 
+  const checkLocally = (videoFile: Buffer, videoName: string) =>
+    checkVideo(nsfwTensorService, videoFile, videoName).catch((error: unknown) => {
+      handleError(error, 'NSFW_VIDEO_CHECK');
+
+      return null;
+    });
+
   const runVideoCheck = async (videoFile: Buffer, videoName: string) => {
     if (!environmentConfig.USE_SERVER) {
-      return checkVideo(nsfwTensorService, videoFile, videoName);
+      return checkLocally(videoFile, videoName);
     }
 
     try {
@@ -300,7 +305,7 @@ export const getNsfwFilterComposer = ({ nsfwTensorService }: NsfwFilterComposerP
     } catch (error) {
       handleError(error, 'API_DOWN');
 
-      return checkVideo(nsfwTensorService, videoFile, videoName);
+      return checkLocally(videoFile, videoName);
     }
   };
 
@@ -340,9 +345,16 @@ export const getNsfwFilterComposer = ({ nsfwTensorService }: NsfwFilterComposerP
       return next();
     }
 
-    const { result, frames } = await runVideoCheck(videoFile, videoName);
+    const check = await runVideoCheck(videoFile, videoName);
 
-    if (frames > 0) {
+    if (!check) {
+      return next();
+    }
+
+    const { result, frames, complete } = check;
+
+    // A clean verdict is cached only after a full check
+    if (result.isSpam || complete === true) {
       await nsfwVerdictCache.set(video.file_unique_id, result);
     }
 

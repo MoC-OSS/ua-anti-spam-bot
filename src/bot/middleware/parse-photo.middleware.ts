@@ -63,7 +63,7 @@ export async function parsePhoto(context: GrammyContext, next: NextFunction) {
       imageType = ImageType.STICKER;
     } else if (videoStickerMeta) {
       imageType = ImageType.VIDEO_STICKER;
-    } else if (videoMeta) {
+    } else if (video || videoMeta) {
       imageType = ImageType.VIDEO;
     } else if (animation || animationMeta) {
       imageType = ImageType.ANIMATION;

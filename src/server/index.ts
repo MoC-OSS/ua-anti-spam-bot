@@ -26,17 +26,15 @@ import type {
   SwindlerResponseBody,
   TensorRequestBody,
   TensorResponseBody,
-  VideoCheckResponseBody,
 } from '@app-types/express';
 
-import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 
 import { videoService } from '@video/video.service';
-import { checkVideo } from '@video/video-check.service';
 
 import { createAlarmWebhookRouter } from './alarm-webhook.router';
 import { processHandler } from './process.handler';
+import { createVideoCheckRouter } from './video-check.router';
 
 const uploadMemoryStorage = multer.memoryStorage();
 // eslint-disable-next-line sonarjs/content-length
@@ -164,30 +162,7 @@ const uploadMiddleware = multer({ storage: uploadMemoryStorage });
     },
   );
 
-  app.post<'/video-check', RouteParameters<'/video-check'>, VideoCheckResponseBody>(
-    '/video-check',
-    uploadMiddleware.single('video'),
-
-    async (request, response) => {
-      const startTime = performance.now();
-      const video = request.file;
-
-      if (!video) {
-        return response.status(400).json({ error: 'no video' });
-      }
-
-      try {
-        const { result, frames, ms } = await checkVideo(nsfwTensorService, video.buffer, video.originalname);
-        const time = performance.now() - startTime;
-
-        return response.json({ result, frames, ms, time, expressStartTime });
-      } catch (error) {
-        logger.error({ reason: 'VIDEO_CHECK', ...compactError(error) }, 'Video check failed');
-
-        return response.status(500).json({ error: 'video check failed' });
-      }
-    },
-  );
+  app.use(createVideoCheckRouter(nsfwTensorService, expressStartTime));
 
   app.post<'/image', RouteParameters<'/image'>>(
     '/image',

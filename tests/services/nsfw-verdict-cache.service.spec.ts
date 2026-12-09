@@ -33,7 +33,7 @@ describe('NsfwVerdictCache', () => {
     vi.mocked(client.get).mockResolvedValue(JSON.stringify(toVerdict(positive)));
 
     await expect(cache.get('u1')).resolves.toEqual({ isSpam: true, className: 'Porn', probability: 0.9, deleteRank: 0.85 });
-    expect(client.get).toHaveBeenCalledWith('nsfw:verdict:u1');
+    expect(client.get).toHaveBeenCalledWith('nsfw:verdict:v1:u1');
   });
 
   it('returns null on a miss and on a Redis error', async () => {
@@ -46,7 +46,7 @@ describe('NsfwVerdictCache', () => {
   it('stores the verdict for 7 days', async () => {
     await cache.set('u2', negative);
 
-    expect(client.set).toHaveBeenCalledWith('nsfw:verdict:u2', JSON.stringify({ isSpam: false, className: 'Sexy', probability: 0.1 }), {
+    expect(client.set).toHaveBeenCalledWith('nsfw:verdict:v1:u2', JSON.stringify({ isSpam: false, className: 'Sexy', probability: 0.1 }), {
       EX: 604_800,
     });
   });

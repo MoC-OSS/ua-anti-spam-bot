@@ -73,6 +73,8 @@ export interface VideoCheckSuccessResponseBody {
   frames: number;
   /** Check time in milliseconds. */
   ms: number;
+  /** Full decode with the full frame budget. Absent from older backends. */
+  complete?: boolean;
   time: number;
   expressStartTime: string;
 }

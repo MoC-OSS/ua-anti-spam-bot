@@ -19,6 +19,14 @@ export interface VideoCheckResult {
   /** Frames selected for the check. */
   selected: number;
   ms: number;
+  /** Full decode with the full frame budget; only then a clean verdict may be cached. */
+  complete: boolean;
+}
+
+export interface CheckVideoOptions {
+  service?: Pick<VideoService, 'selectFrames'>;
+  /** Stops decoding and skips inference when aborted (client gone). */
+  signal?: AbortSignal;
 }
 
 /**
@@ -34,25 +42,34 @@ export const getFrameBudget = (predictor: Pick<NsfwPredictor, 'pendingCount'>): 
  * @param predictor - NSFW predictor
  * @param video - Video file bytes
  * @param fileName - Logical file name
- * @param service - Video service (for tests)
- * @returns Verdict, frame counts and time spent
+ * @param options - Video service (for tests) and abort signal
+ * @param options.service - Video service (for tests)
+ * @param options.signal - Abort signal
+ * @returns Verdict, frame counts, time spent and completeness
  */
 export async function checkVideo(
   predictor: NsfwPredictor,
   video: Buffer,
   fileName: string,
-  service: Pick<VideoService, 'selectFrames'> = videoService,
+  { service = videoService, signal }: CheckVideoOptions = {},
 ): Promise<VideoCheckResult> {
   const start = performance.now();
-  const { frames } = await service.selectFrames(video, fileName, () => getFrameBudget(predictor));
+  const selection = await service.selectFrames(video, fileName, () => getFrameBudget(predictor), signal);
+  const { frames } = selection;
 
   const result: NsfwTensorResult =
-    frames.length > 0
+    frames.length > 0 && !signal?.aborted
       ? await predictor.predictFrames(
           frames.map((frame) => frame.pixels),
           FRAME_SIZE,
         )
       : ({ isSpam: false, predictions: [] } as unknown as NsfwTensorNegativeResult);
 
-  return { result, frames: result.predictions.length, selected: frames.length, ms: Math.round(performance.now() - start) };
+  return {
+    result,
+    frames: result.predictions.length,
+    selected: frames.length,
+    ms: Math.round(performance.now() - start),
+    complete: selection.complete && selection.budget === MAX_FRAMES && !signal?.aborted,
+  };
 }

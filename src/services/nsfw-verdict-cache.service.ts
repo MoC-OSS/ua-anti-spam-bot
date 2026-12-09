@@ -12,7 +12,7 @@ import type { NsfwTensorNegativeResult, NsfwTensorPositiveResult, NsfwTensorResu
 import { compactError } from '@utils/compact-error.util';
 import { logger } from '@utils/logger.util';
 
-const KEY_PREFIX = 'nsfw:verdict:';
+const KEY_PREFIX = 'nsfw:verdict:v1:';
 const TTL_SECONDS = ms('7d') / 1000;
 
 export interface NsfwVerdict {

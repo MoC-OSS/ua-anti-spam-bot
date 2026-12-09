@@ -2,9 +2,12 @@ import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import ffmpegPath from 'ffmpeg-static';
+
+import { logger } from '@utils/logger.util';
 
 import { VideoService } from '@video/video.service';
 
@@ -36,6 +39,7 @@ describe('VideoService with the real ffmpeg', () => {
 
     const result = await service.selectFrames(clip, 'note.mp4');
 
+    expect(result.complete).toBe(true);
     expect(result.frames.length).toBeGreaterThan(0);
     expect(result.duration).toBeGreaterThan(2);
     expect(result.duration).toBeLessThan(2.6);
@@ -62,9 +66,20 @@ describe('VideoService with the real ffmpeg', () => {
     expect(result.frames[0].pixels[0]).toBe(255);
   });
 
-  it('returns no frames for a file that is not a video', async () => {
+  it('returns no frames for a file that is not a video and logs no temp path', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined as never);
+
     const result = await service.selectFrames(Buffer.from('not a video'), 'broken.mp4');
 
-    expect(result.frames).toEqual([]);
+    expect(result).toMatchObject({ frames: [], complete: false });
+    expect(warnSpy).toHaveBeenCalledOnce();
+
+    const logged = JSON.stringify(warnSpy.mock.calls[0][0]);
+
+    expect(logged).toContain('<input>');
+    expect(logged).not.toContain('broken.mp4');
+    expect(logged).not.toContain(fileURLToPath(service.saveFolderPath));
+
+    warnSpy.mockRestore();
   });
 });
